@@ -33,7 +33,8 @@
       return ask('/ahead', { method: 'POST', body: JSON.stringify({ url: url, agent: navigator.userAgent }) }, 8000);
     }).then(function (s) { s.src = BASE + '/ahead/' + s.id + '/film.' + (/\.(mp4|m4v)([?#]|$)/i.test(url) ? 'mp4' : 'mkv'); return s; }, function () { return null; });
   };
-  A.stat = function (id) { return ask('/ahead/' + id, undefined, 3000); };
+  // the length and the place in seconds, so that the helper can count in minutes of the film
+  A.stat = function (id, secs, time) { return ask('/ahead/' + id + '?secs=' + Math.round(secs || 0) + '&time=' + Math.round(time || 0), undefined, 3000); };
   A.close = function (id) { ask('/ahead/' + id, { method: 'POST' }, 3000).catch(function () {}); };
   A.miss = function () { misses++; }; // the player could not use it; after two times it is left alone until the app restarts
 })();
