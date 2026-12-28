@@ -17,14 +17,58 @@
 
   /* ---------- backends ---------- */
   function avBackend() {
-    var av = webapis.avplay, state = { dur: 0, cur: 0 }, active = true;
+    var av = webapis.avplay, state = { dur: 0, cur: 0 }, active = true, run = 0;
+    // a direct file read through the helper: near = {id, src, size, pos, ahead, cap}; held = waiting until enough is ready
+    var near = null, nearT = null, prepT = null, ready = false, held = false, until = 0, calm = 0;
+    function leave() { clearInterval(nearT); clearTimeout(prepT); if (near) N.ahead.close(near.id); near = null; held = ready = false; }
+    function release() { held = false; calm = Date.now() + 8000; P.spin(false); if (!P.paused) { try { av.play(); } catch (e) {} } }
+    function watch() {
+      var id = near.id, busy = false;
+      nearT = setInterval(function () {
+        if (busy) return; busy = true;
+        N.ahead.stat(id).catch(function () { return null; }).then(function (s) {
+          busy = false; if (!active || !near || near.id !== id) return;
+          if (s) ['size', 'pos', 'ahead', 'cap'].forEach(function (k) { near[k] = s[k]; });
+          if (!held) return;
+          var goal = Math.min(near.cap * 0.8, state.dur ? near.size / state.dur * 20 : Infinity);
+          if (near.ahead >= goal || near.pos + near.ahead >= near.size || Date.now() > until || (s && s.bad)) release();
+        });
+      }, 1000);
+    }
+    // The link is slower than the film. One longer wait for 20 seconds of film is better than a stop every few seconds.
+    // The player also says it is loading while the picture goes on; stopped = the picture really stands still.
+    function hold(stopped) {
+      if (!near || !ready || held || P.paused || Date.now() < calm || near.ahead > (stopped ? 8388608 : 2097152)) return;
+      try { av.pause(); } catch (e) { return; }
+      held = true; until = Date.now() + 25000;
+    }
     return {
       name: 'avplay',
       load: function (url, startSec, cb) {
+        var self = this;
+        if (!isDirectUrl(url) || !N.ahead || !N.ahead.can()) { self.begin(url, url, startSec, cb); return; }
+        N.ahead.open(url).then(function (s) {
+          if (!active) { if (s) N.ahead.close(s.id); return; }
+          near = s; if (s) watch();
+          self.begin(url, s ? s.src : url, startSec, cb);
+        });
+      },
+      // src is the address the player opens: the helper's for a direct file, else the same as url
+      begin: function (url, src, startSec, cb) {
+        var self = this, mine = ++run;
+        function live() { return active && mine === run; }
+        function fail(err) {
+          if (!live()) return;
+          if (!near) { P.onError(String(err)); return; }
+          run++; N.ahead.miss(); leave(); P.spin(true);
+          setTimeout(function () { if (active) self.begin(url, url, Math.max(state.cur, startSec || 0), cb); }, 0);
+        }
+        ready = false;
+        if (near) prepT = setTimeout(function () { fail('helper timeout'); }, 25000);
         $('avplayObj').style.display = 'block';
         document.body.classList.add('av'); document.documentElement.classList.add('avh');
         try { av.close(); } catch (e) {}
-        try { av.open(String(url)); } catch (e) { P.onError('open ' + (e && e.message || e)); return; }
+        try { av.open(String(src)); } catch (e) { fail('open ' + (e && e.message || e)); return; }
         av.setDisplayRect(0, 0, 1920, 1080);
         try { av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX'); } catch (e) {}
         // Pin the HLS rendition to the highest manifest bitrate when available.
@@ -35,20 +79,22 @@
         // Direct download files (mkv/mp4, often 4K HDR remuxes): allow UHD decode and buffer deeper for high bitrates
         if (isDirectUrl(url)) {
           try { av.setStreamingProperty('SET_MODE_4K', 'TRUE'); } catch (e) {}
-          try { av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', 10); } catch (e) {}
-          try { av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', 15); } catch (e) {}
+          // The helper keeps plenty, so ask for the least (4). 15 seconds of a large film may not fit in the player's own 32 MB, and then it reports loading again and again.
+          try { av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', near ? 4 : 10); } catch (e) {}
+          try { av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', near ? 4 : 15); } catch (e) {}
         }
         av.setListener({
-          onbufferingstart: function () { if (active) P.spin(true); },
-          onbufferingcomplete: function () { if (active) P.spin(false); },
-          oncurrentplaytime: function (ms) { state.cur = ms / 1000; },
-          onstreamcompleted: function () { if (active) P.onEnded(); },
+          onbufferingstart: function () { if (live()) { P.spin(true); hold(false); } },
+          onbufferingcomplete: function () { if (live() && !held) P.spin(false); },
+          oncurrentplaytime: function (ms) { if (live()) state.cur = ms / 1000; },
+          onstreamcompleted: function () { if (live()) P.onEnded(); },
           onevent: function () {},
-          onerror: function (err) { if (active) P.onError(String(err)); },
+          onerror: function (err) { fail(err); },
           onsubtitlechange: function () {}
         });
         av.prepareAsync(function () {
-          if (!active) return;
+          if (!live()) return;
+          clearTimeout(prepT);
           if (isDirectUrl(url)) { // TVs can't decode DTS / TrueHD: no playable audio track = skip this file
             var chk = null;
             try {
@@ -64,15 +110,17 @@
           try { state.dur = av.getDuration() / 1000; } catch (e) {}
           av.play();
           if (startSec > 5) { try { av.seekTo(Math.floor(startSec * 1000)); } catch (e) {} }
-          P.spin(false);
+          ready = true; calm = Date.now() + 8000; P.spin(false);
           if (cb) cb();
-        }, function (err) { if (active) P.onError(String(err)); });
+        }, fail);
       },
-      play: function () { try { av.play(); } catch (e) {} },
+      play: function () { if (!held) { try { av.play(); } catch (e) {} } },
       pause: function () { try { av.pause(); } catch (e) {} },
-      seek: function (sec) { try { state.cur = sec; av.seekTo(Math.max(0, Math.floor(sec * 1000))); } catch (e) {} },
+      seek: function (sec) { calm = Date.now() + 8000; if (held) release(); try { state.cur = sec; av.seekTo(Math.max(0, Math.floor(sec * 1000))); } catch (e) {} },
       time: function () { return state.cur; },
-      buffered: function () { return 0; },
+      stalled: function () { hold(true); },
+      ready: function () { return near && ready ? near.ahead : 0; },
+      buffered: function () { return near && ready && near.size ? (near.pos + near.ahead) / near.size * state.dur : 0; },
       duration: function () { return state.dur; },
       audioTracks: function () {
         var out = [];
@@ -90,7 +138,7 @@
       // (and some mute audio at 2x), so we try the value as given, and report failure so the caller can fall back to 1x.
       setSpeed: function (x) { try { av.setSpeed(x); return true; } catch (e) { return false; } },
       stop: function () {
-        active = false;
+        active = false; leave();
         try { av.stop(); } catch (e) {}
         try { av.close(); } catch (e) {}
         $('avplayObj').style.display = 'none'; document.body.classList.remove('av'); document.documentElement.classList.remove('avh');
@@ -321,7 +369,21 @@
   P.subColors = function () { return [{ v: '#ffffff', label: N.t('cWhite') }, { v: '#ffeb3b', label: N.t('cYellow') }, { v: '#4dd0e1', label: N.t('cCyan') }, { v: '#81c784', label: N.t('cGreen') }]; };
   P.subDims = function () { return [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (k) { return { v: k / 10, label: k * 10 + '%' }; }); };
   P.subDimGet = function () { return Math.round(N.store.get('subDim', 1) * 10) / 10; }; // snaps values saved by older builds (0.85)
-  P.spin = function (on) { $('player-spin').classList.toggle('hidden', !on); };
+  // The big loading ring is for opening a title. During playback it is small, in the corner, and only there when the
+  // picture has really stopped: players also report loading while they still have enough to show.
+  var waiting = false, movedAt = 0, lastT = -1;
+  P.spin = function (on) { waiting = on; drawSpin(); };
+  function drawSpin() {
+    var s = $('player-spin'), now = Date.now(), t = P.be ? P.be.time() : 0, stopped;
+    if (t !== lastT || P.paused || P.loading) { lastT = t; movedAt = now; }
+    stopped = waiting && !P.loading && !P.paused && now - movedAt > 1500;
+    s.classList.toggle('mini', !P.loading); s.classList.toggle('hidden', !(waiting && P.loading || stopped));
+    if (stopped && P.be && P.be.stalled) P.be.stalled();
+  }
+  function readyText() { // how much of a direct file is downloaded ahead
+    var b = P.be && P.be.ready ? P.be.ready() : 0, s = b ? Math.max(0, P.be.buffered() - P.be.time()) : 0;
+    return N.t('quality') + (b ? '  \u00b7  ' + Math.round(b / 1048576) + ' MB ' + N.t('readyAhead') + ' (' + fmtDelta(s) + ')' : '');
+  }
   // url (optional): a quality chosen on the title page, for this playback only
   P.start = function (post, items, index, resume, url) {
     if (N.rail && N.rail.open) N.rail.close(false);
@@ -352,6 +414,7 @@
     P.index = i; P.paused = false; P.cues = []; P.subLang = o.keepSub ? P.subLang : N.store.get('sub', 'off');
     $('subtitle').textContent = ''; P.hideSkip(); P.hideUpNext(true); P.closeEps(true);
     var media = item.file && item.file.m3u8;
+    if (preferAV() && N.ahead && N.ahead.can() && P.hasDirect(item)) N.ahead.warm();
     if (!o.qualityReady) {
       var qualityToken = P.vTok = {}; P.loading = true; P.spin(true);
       inspectSources(media, o.url).then(function () {
@@ -393,7 +456,7 @@
     P.spin(true); P.glyph(false);
     clearTimeout(P.loadT);
     var be0 = P.be;
-    P.loadT = setTimeout(function () { if (P.be === be0 && P.loading) P.onError('timeout'); }, P.curDirect ? 45000 : 25000);
+    P.loadT = setTimeout(function () { if (P.be === be0 && P.loading) P.onError('timeout'); }, P.curDirect ? (P.be.name === 'avplay' && N.ahead && N.ahead.can() ? 75000 : 45000) : 25000); // the helper gets its own chance first
     P.loading = true;
     try { P.be.load(m3u8, start, function () {
       if (P.be !== be0 || !P.open) return;
@@ -520,7 +583,9 @@
     return r + u('uS');
   }
   P.tick = function () {
+    drawSpin();
     if (!P.be) return;
+    if (P.menuOpen && P.menuTab === 'quality' && P.menuHead) P.menuHead.textContent = readyText();
     var t = P.be.time(), d = P.be.duration(), tt = t;
     renderSub(t);
     if (P.seekAcc && d) tt = Math.max(0, Math.min(d, t + P.seekAcc));
@@ -542,6 +607,7 @@
     var hasNext = P.index + 1 < P.items.length;
     if (hasNext && tn(o.end) > 0 && t >= tn(o.end) && !unState) P.showUpNext();
     else if (unState && tn(o.end) > 0 && t < tn(o.end) - 3 && !unState.dismissed) P.hideUpNext(true);
+    countUpNext();
   };
   // the pill never takes focus by itself: OK keeps toggling pause; Up focuses it (then OK skips; Down/Back/seek keys release it)
   P.skipFocus = false;
@@ -554,12 +620,13 @@
   P.setSkipFocus = function (on) { P.skipFocus = on; if (P.skip) P.showSkip(P.skip.label); };
   P.showOsd = function () {
     $('osd').classList.remove('off'); $('player').classList.add('osd-on'); $('scrub').classList.add('act'); clearTimeout(P.osdTimer);
+    var g = $('pglyph').classList; if (P.paused && !g.contains('pulse')) g.add('hold'); // Back hid the pause icon with the controls
     P.osdTimer = setTimeout(function () {
       if (!P.paused && !P.menuOpen && !epsOpen) { $('osd').classList.add('off'); $('player').classList.remove('osd-on'); $('scrub').classList.remove('act'); }
     }, 4000);
   };
   P.hideChrome = function () {
-    clearTimeout(P.osdTimer); $('osd').classList.add('off'); $('player').classList.remove('osd-on'); $('scrub').classList.remove('act');
+    clearTimeout(P.osdTimer); $('osd').classList.add('off'); $('player').classList.remove('osd-on'); $('scrub').classList.remove('act'); P.glyph(false);
     if ($('upnext').classList.contains('show')) P.hideUpNext(); // keeps autoplay countdown semantics: dismissed
   };
   P.glyph = function (kind) { // kind: 'play' | 'pause' | false
@@ -605,13 +672,22 @@
     var cv = N.ui.coverUrl(P.post) || N.ui.posterUrl(P.post);
     u.querySelector('.th').style.backgroundImage = cv ? 'url("' + cv + '")' : '';
     $('un-play').textContent = N.t('playNow'); $('un-cred').textContent = N.t('credits');
-    unState = { sel: 'play', dismissed: false, auto: auto, active: false };
+    unState = { sel: 'play', dismissed: false, auto: auto, active: false, left: 10000, at: Date.now() };
     uSel();
     u.classList.remove('hold', 'count'); u.classList.add('show'); N.ui.mqFit(u3);
     if (auto) { void u.offsetWidth; u.classList.add('count'); }
     u.querySelector('.cd').style.display = auto ? '' : 'none';
-    u.querySelector('.cd').onanimationend = function () { if (unState && unState.auto) { P.hideUpNext(true); P.playIndex(P.index + 1); } };
   };
+  // Counts by itself: TVs before 2022 do not report the end of an animation to a handler property, so the bar filled up
+  // and nothing followed. It waits only while the viewer is choosing something or has paused.
+  function countUpNext() {
+    if (!unState || !unState.auto || unState.dismissed) return;
+    var now = Date.now(), wait = unState.active || P.paused || P.menuOpen || epsOpen || !!P.seekAcc;
+    $('upnext').classList.toggle('hold', wait);
+    if (!wait) unState.left -= Math.min(1000, now - unState.at);
+    unState.at = now;
+    if (unState.left <= 0) { P.hideUpNext(true); P.playIndex(P.index + 1); }
+  }
   function uSel() {
     var on = !!unState && unState.active;
     $('un-play').classList.toggle('focus', on && unState.sel === 'play');
@@ -628,7 +704,7 @@
   P.openMenu = function () {
     var m = $('player-menu'); m.innerHTML = ''; var item = P.items[P.index], tabs = [], cur = null;
     var bar = N.el('div', 'pm-tabs'), head = N.el('div', 'pm-h'), body = N.el('div', 'pm-body'), w = N.el('div', 'pm-in');
-    m.appendChild(bar); m.appendChild(head); m.appendChild(body); body.appendChild(w);
+    P.menuHead = head; m.appendChild(bar); m.appendChild(head); m.appendChild(body); body.appendChild(w);
     w.reveal = function (e) { ui.vscroll(w, e, 160); }; // clipped by pm-body; scrolled with translateY as focus moves
     function opts(list, onPick) {
       return function () {
@@ -696,7 +772,7 @@
     function show(t) {
       if (cur === t) return; cur = t; P.menuTab = t.key;
       tabs.forEach(function (x) { x.el.classList.toggle('cur', x === t); });
-      head.textContent = t.title; w.innerHTML = ''; w._ty = null; w.style.transform = ''; t.fill();
+      head.textContent = t.key === 'quality' ? readyText() : t.title; w.innerHTML = ''; w._ty = null; w.style.transform = ''; t.fill();
       var first = w.querySelector('.opt');
       if (first) { var own = first.onnav; first.onnav = function (dir) { if (dir === 'up') return t.el; return own ? own(dir) : false; }; }
     }
@@ -798,11 +874,12 @@
     }
     if (k === K.STOP) { P.close(); return true; }
     if (!P.be) return true;
+    var bare = $('osd').classList.contains('off');
     P.showOsd();
     var unShown = unState && $('upnext').classList.contains('show');
     if (k === K.UP && !P.skipFocus && !(unShown && unState.active) && (unShown || P.skip)) {
       // Up focuses the pill / Up Next card (instead of opening the audio menu)
-      if (unShown) { unState.active = true; $('upnext').classList.add('hold'); uSel(); } else P.setSkipFocus(true);
+      if (unShown) { unState.active = true; uSel(); } else P.setSkipFocus(true);
       return true;
     }
     if (P.skipFocus) {
@@ -819,7 +896,6 @@
         if (sel === 'play') P.playIndex(P.index + 1);
         return true;
       }
-      if (k !== K.PLAYPAUSE) $('upnext').classList.add('hold');
       if (unState.active && (k === K.LEFT || k === K.RIGHT)) { unState.sel = unState.sel === 'play' ? 'cred' : 'play'; uSel(); return true; }
     }
     if (k === K.PLAYPAUSE) { P.togglePause(); return true; }
@@ -831,7 +907,7 @@
     if (k === K.RW) { P.seekBy(-1, 3); return true; }
     if (k === K.FF) { P.seekBy(1, 3); return true; }
     if (k === K.UP) { P.openMenu(); return true; }
-    if (k === K.DOWN) { if (P.items.length > 1) P.openEps(); return true; }
+    if (k === K.DOWN) { if (!bare && P.items.length > 1) P.openEps(); return true; } // the first Down only shows the controls
     return true;
   };
 })();

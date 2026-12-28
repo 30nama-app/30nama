@@ -413,6 +413,11 @@ final class AppStore: ObservableObject {
                 "duration": String(Int(record.duration)), "token": episode.reportToken], retry: false, background: true)
         }
     }
+    /// 30nama had this position, so a title it leaves out was removed or finished there. Otherwise the report got lost and the title stays.
+    private func reached(_ record: ProgressRecord) -> Bool {
+        guard let server = data.serverProgress[record.id] else { return false }
+        return server.fileID == record.fileID && abs(server.time - record.time) <= 90
+    }
     func continueWatching(_ result: JSONValue) -> [ProgressRecord] {
         var records: [ProgressRecord] = []
         var seen = Set<String>()
@@ -431,7 +436,7 @@ final class AppStore: ObservableObject {
             if let progress = resume(post.id), !data.dismissed.contains(post.id) { records.append(progress) }
         }
         let locals = data.history.values.filter {
-            !seen.contains($0.id) && data.serverProgress[$0.id] == nil && (!$0.finished || readyForNext($0.id) != nil) &&
+            !seen.contains($0.id) && !reached($0) && (!$0.finished || readyForNext($0.id) != nil) &&
             !data.dismissed.contains($0.id) && (onDeviceOnly || Date().timeIntervalSince($0.updated) < 14 * 86400)
         }
         return (records + locals).sorted { $0.updated > $1.updated }

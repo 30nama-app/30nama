@@ -28,6 +28,12 @@ const plain=x=>JSON.parse(JSON.stringify(x)),P=N.profiles;
  await N.wp.dismiss(2);assert.equal(N.wp.cw([],[]).posts.length,0);
  const eps=[1,2,3].map(n=>({info:{file_id:n,season:1,episode:n}})),show=Object.assign(post(3),{options:{is_series:true}}),at=(n,t)=>N.progress.pick(3,{file_id:n,time:t,duration:100},eps,show);
  assert.deepEqual([at(1,50).idx,at(1,50).time],[0,50]);assert.deepEqual([at(1,97).idx,at(1,97).time],[1,0],'a finished episode leads to the next one');assert.equal(at(3,97),null,'nothing after the last one');
+ { // Continue watching never loses a title that 30nama did not answer about, or whose last position it never got
+  P.use('');const ids=(a,b)=>plain(N.wp.cw(a,b).posts.map(p=>p.id)),put=(srv,t)=>{N.store.set('wpServer',{});N.store.set('wpLocal',{});N.wp.observe(9,{file_id:'5',time:srv,duration:1000});N.wp.keep({post_id:9,file_id:'5',time:t,duration:1000},{},post(9));};
+  put(100,600);assert.deepEqual(ids(null),[9],'no answer');assert.deepEqual(ids([],[]),[9],'the last position never arrived');
+  put(590,600);assert.deepEqual(ids(null),[9]);assert.deepEqual(ids([],[]),[],'removed or finished on another device');
+  N.store.set('wpServer',{});N.store.set('wpLocal',{});P.use(id);
+ }
  N.player.last={post_id:2};P.use('');assert.equal(N.player.last,null,'the position of the person before is forgotten');P.use(id);
  assert.deepEqual(sent,[],'nothing about this profile was sent');
  N.setSession({user_session:'t2',user_id:5});assert.equal(P.id,id);assert.equal(N.taste.rating(2),1,'a renewed session keeps the profile');

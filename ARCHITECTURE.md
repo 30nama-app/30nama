@@ -75,10 +75,15 @@ Themes, studios and awards are in `ios-app/Nama/Resources/Catalogue.json` and `t
 | `js/discover.js` | Home rows, suggestions and awards |
 | `js/nav.js` | Remote control focus |
 | `js/player.js` | Both players and the shared controls |
+| `js/chime.js`, `js/opening-sound.js` | The opening sound. `tools/make-sound.js` makes it |
+| `js/ahead.js` | Asks the helper to download a file ahead |
 | `js/progress.js` | Local history |
-| `service/service.js` | Trailer helper |
+| `service/service.js` | The helper: trailers, and downloading ahead |
 
-YouTube does not play inside a page without a web address. The trailer helper serves one page to this TV only, and stops after 20 idle minutes.
+The helper is a small server for this TV only. It starts when it is needed and stops after 20 idle minutes.
+
+- **Trailers:** YouTube does not play inside a page without a web address, so the helper serves one page.
+- **Downloading ahead (Samsung only):** Samsung's player keeps about 32 MB of a file, which can be a few seconds of a large one. For direct files the helper downloads ahead over three connections, up to 256 MB or 40% of the free memory, also while paused, and the player reads from it. When the link is slower than the film, the player waits once for 20 seconds of film instead of stopping every few seconds. If the helper fails, the player opens the file itself. The Quality menu shows how much is ready.
 
 `package.sh` makes the unsigned TV file. The TV accepts an update only when it is signed with the same Samsung certificate as the first install. `update-tv.sh` checks that before it updates in place. `build.sh` signs with Samsung's own SDK instead.
 

@@ -46,6 +46,21 @@ private final class TitleNames {
         }
         return shown.prefix(limit).map { Match(id: $0.known.id, name: $0.name, year: $0.known.year, post: $0.known.post, listed: $0.known.listed) }
     }
+    /// `posts` with `extra` put in by how well the name fits, each title once.
+    func placed(_ extra: [Post], in posts: [Post], for text: String, fa: Bool) -> [Post] {
+        let wanted = Self.key(text), concerned = Set((extra + posts).map { "p" + $0.id })
+        var ranks: [String: Int] = [:]
+        for known in pool where concerned.contains(known.id) {
+            let keys = fa ? [known.keys.persian, known.keys.english] : [known.keys.english, known.keys.persian]
+            ranks[known.id] = keys.lazy.compactMap { Self.rank($0, wanted) }.first
+        }
+        func rank(_ post: Post) -> Int { ranks["p" + post.id] ?? 9 }
+        var out = posts, have = Set(posts.map(\.id))
+        for post in extra where have.insert(post.id).inserted {
+            out.insert(post, at: out.firstIndex { rank($0) > rank(post) } ?? out.count)
+        }
+        return out
+    }
     private static func rank(_ key: String, _ wanted: String) -> Int? {
         if key.isEmpty { return nil }
         if key == wanted { return 0 }
@@ -215,7 +230,22 @@ struct SearchView: View {
             } else { results = result.posts }
             known.add(result.posts)
             showNames()
+            // A title that is known by name has its picture here too, also when 30nama has it on a later page.
+            if !nextPage { results = known.placed(names.compactMap(\.post), in: results, for: term, fa: store.fa) }
             if !results.isEmpty { store.rememberSearch(term.trimmingCharacters(in: .whitespacesAndNewlines)) }
+            if !nextPage {
+                // Names from the bundled lists have no picture yet: ask 30nama for them.
+                loading = results.isEmpty
+                for listed in names.compactMap(\.listed) {
+                    guard let post = try? await Discover.shared.lookup(listed, store) else { continue }
+                    guard !Task.isCancelled, term == query else { return }
+                    known.add([post])
+                    results = known.placed([post], in: results, for: term, fa: store.fa)
+                }
+                guard !Task.isCancelled, term == query else { return }
+                showNames()
+                if !results.isEmpty { return } // "loading" may belong to the next page by now
+            }
         } catch is CancellationError {} catch { if term == query && !Task.isCancelled { self.error = error.localizedDescription } }
         if term == query && !Task.isCancelled { loading = false }
     }
