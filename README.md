@@ -29,7 +29,7 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 
 **You need:** a computer, a cable, and a free Apple ID.
 
-> Use a spare Apple ID if you can. Do not use one that you build or install other apps with, because those apps could stop working.
+> **Which Apple ID?** Your normal one works. Use a different one only if you make apps yourself, or already install apps from outside the App Store (with AltStore or Sideloadly, for example). Otherwise those other apps could stop opening.
 
 **1. Plug in and unlock your iPhone.** Tap **Trust** if it asks.
 

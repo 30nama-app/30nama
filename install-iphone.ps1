@@ -103,9 +103,9 @@ public static class NamaConsole {
 
     function Invoke-SignIn {
         Write-Host "`n== Sign in with an Apple ID"
-        Write-Host 'Use a free Apple ID, ideally a spare one. Do NOT use one that belongs to a paid Apple'
-        Write-Host 'developer account or that signs other apps: the tool may cancel its old signing certificates,'
-        Write-Host 'and those other apps would stop opening.'
+        Write-Host 'Your normal Apple ID works. Use a different one only if you make apps yourself or pay for'
+        Write-Host 'an Apple developer account, or already install apps from outside the App Store. Otherwise'
+        Write-Host 'this tool may cancel the certificates of those other apps, and they would stop opening.'
         Write-Host ''
         Write-Host 'The password goes to the open-source signing tool, which signs in to Apple. This script never sees it.'
         Write-Host 'The tool also asks a public helper server (mac-ani.jkcoxson.com) for device data that Apple requires.'

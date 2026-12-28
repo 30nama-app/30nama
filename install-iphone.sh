@@ -101,9 +101,9 @@ signed_in() { tool account list 2>&1 | grep -q '(selected)'; }
 sign_in() {
   local ok email
   step 'Sign in with an Apple ID'
-  say 'Use a free Apple ID, ideally a spare one. Do NOT use one that belongs to a paid Apple'
-  say 'developer account or that signs other apps: the tool may cancel its old signing certificates,'
-  say 'and those other apps would stop opening.'
+  say 'Your normal Apple ID works. Use a different one only if you make apps yourself or pay for'
+  say 'an Apple developer account, or already install apps from outside the App Store. Otherwise'
+  say 'this tool may cancel the certificates of those other apps, and they would stop opening.'
   say ''
   say 'The password goes to the open-source signing tool, which signs in to Apple. This script never sees it.'
   say 'The tool also asks a public helper server (mac-ani.jkcoxson.com) for device data that Apple requires.'
