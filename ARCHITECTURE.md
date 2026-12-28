@@ -129,7 +129,7 @@ It has not been run on a real LG TV yet.
 
 - **Saved data:** the Apple session and signing key stay in `~/.config/30nama-installer` (Windows: `%LOCALAPPDATA%\30nama-installer`). `--sign-out` removes the session.
 - **Helper server:** Apple requires device data that only Apple software can make. The tool gets it from a public server, `mac-ani.jkcoxson.com`.
-- **Certificates:** when an Apple ID has too many certificates, the tool cancels old ones without asking. That is why a spare Apple ID is safer.
+- **Certificates:** when an Apple ID has too many certificates, the tool cancels old ones without asking. That only affects people who make apps or already install some from outside the App Store. They should use a different Apple ID.
 - **App identity:** the tool adds the Apple team ID to `app.nama30.ios`. The same Apple ID therefore keeps the same app and its data.
 
 ## Outside services

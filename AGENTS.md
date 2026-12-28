@@ -2,7 +2,7 @@
 
 **Installing the app for someone?** Use [docs/AGENT_INSTALL.md](docs/AGENT_INSTALL.md), not this file.
 
-**Owner's checkout:** if `private/OWNER.md` exists, read it before anything else. It holds the owner's devices, signing identity and update rules, and it overrides this file.
+**Maintainers only:** if `private/OWNER.md` exists on this computer, read it before anything else. It is never in the repository, and it overrides this file. Everyone else can skip this.
 
 @private/OWNER.md
 
