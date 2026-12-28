@@ -277,6 +277,7 @@
     content = $('content');
     if (N.store.get('calm', false)) document.body.classList.add('calm');
     N.nav.registerKeys();
+    setTimeout(N.chime.play, 150); // its hit comes as the logo appears
     splash.dotsT = setTimeout(function () { var d = document.querySelector('#splash .dots3'); if (d) d.classList.add('on'); }, 1800);
     splash.failT = setTimeout(splashExit, 10000);
     boot();

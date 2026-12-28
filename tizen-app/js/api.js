@@ -430,11 +430,14 @@
   };
   /* Home's Continue Watching: apply our newer local progress to the server's list. Entries where the local record wins
      and disagrees with the server move up by the time we watched them (the server's order is kept among the rest);
-     recent local watches the server has never shown us are added from the saved post copy. A post the server did
-     show us before and now leaves out was removed or finished there, so it stays out.
+     recent local watches that the server leaves out are added from the saved post copy, unless it had our latest
+     position: then it was removed or finished there, and stays out. Without an answer (posts is null) nothing is left out.
      Returns { posts, raw } with raw[i] describing posts[i]. */
   var WP_ADD_MS = 14 * 864e5;
+  var WP_NEAR = 90; // seconds a report may lag behind
+  function wpReached(l, srv) { return !!srv && String(srv.file_id) === String(l.file_id) && Math.abs(srv.time - l.time) <= WP_NEAR; }
   wp.cw = function (posts, raw) {
+    var answered = !!posts; posts = posts || []; raw = raw || [];
     var loc = N.store.get('wpLocal', {}), now = Date.now(), seen = {}, front = [], rest = [];
     posts.forEach(function (p, i) {
       var r0 = raw[i] || p, c = r0.continue_watching || r0, id = String(p.id);
@@ -450,7 +453,7 @@
     var saved = N.store.get('wpPosts', {});
     Object.keys(loc).forEach(function (id) {
       var l = loc[id], srv = N.store.get('wpServer', {})[id];
-      if (seen[id] || srv || !saved[id] || (!N.profiles.id && now - (l.at || 0) > WP_ADD_MS)) return;
+      if (seen[id] || (answered && wpReached(l, srv)) || !saved[id] || (!N.profiles.id && now - (l.at || 0) > WP_ADD_MS)) return;
       if (N.progress.finished(l, saved[id]) && !(N.profiles.id && saved[id].options.is_series && !N.taste.watched(id))) return; // finished: the server drops those too; a profile's own series stays until its last episode
       front.push({ p: saved[id], r: { continue_watching: l }, at: l.at });
     });

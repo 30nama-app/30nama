@@ -138,7 +138,7 @@
       Promise.all([N.getHome(), cw]).then(function (res) {
         if (dead) return;
         // fold in our own newer progress (the backend sometimes drops reports)
-        var m = N.isLoggedIn() ? N.wp.cw(extractPosts(res[1]), cwItems(res[1])) : { posts: [], raw: [] };
+        var m = N.isLoggedIn() ? N.wp.cw(res[1] || !own ? extractPosts(res[1]) : null, cwItems(res[1])) : { posts: [], raw: [] };
         build(res[0], m.posts, m.raw);
         if (res[1] === undefined) cwAll.then(function (r) { if (!dead && r) lateCw(r); });
       }).catch(function (e) { if (dead) return; N.splashReady(); errorView(root, e, function () { root.innerHTML = ''; sk = skeletonHome(root); load(); }); });
@@ -147,12 +147,16 @@
     function cwDef(ps, raw) {
       return { key: 'cw', title: N.t('continueWatching'), kind: 'land', posts: ps, raw: (raw && (raw.posts || raw.items || raw.list || (raw instanceof Array ? raw : []))) || [] };
     }
-    // continue-watching answered after Home was drawn: slide the row in at the top (insertRowAt keeps the current view stable)
+    // continue-watching answered after Home was drawn: slide the row in at the top (insertRowAt keeps the current view stable),
+    // or replace the row that was made from this TV's own records meanwhile
     function lateCw(raw) {
-      var m = N.wp.cw(extractPosts(raw), cwItems(raw)), ps = m.posts;
-      if (!ps.length || defs.some(function (d) { return d.key === 'cw'; })) return;
-      ps.forEach(function (p) { cwIds[p.id] = true; });
-      insertRowAt(makeRow(cwDef(ps, m.raw)), 0);
+      var m = N.wp.cw(extractPosts(raw), cwItems(raw)), ps = m.posts, ri = -1;
+      defs.forEach(function (d, i) { if (d.key === 'cw') ri = i; });
+      if (!ps.length && ri < 0) return;
+      cwIds = {}; ps.forEach(function (p) { cwIds[p.id] = true; });
+      if (ri < 0) insertRowAt(makeRow(cwDef(ps, m.raw)), 0);
+      else if (!ps.length) dropRow(ri, cards[ri].indexOf(N.nav.cur) >= 0);
+      else swapRow(ri, makeRow(cwDef(ps, m.raw)));
       refreshHeroes();
       if (heroes[heroIdx]) playBtn.lastChild.textContent = cwIds[heroes[heroIdx].id] ? N.t('resume') : N.t('play');
     }
@@ -335,6 +339,16 @@
         if (curD) { st.row = -1; rowsTy = null; setRow(defs.indexOf(curD)); } else if (st.mode === 'hero') setRowsRest();
       });
       for (var k = 0; k < r.cs.length && k < 10; k++) ui.load(r.cs[k]);
+    }
+    // new cards for a row that is already there; the title in focus keeps the focus
+    function swapRow(ri, r) {
+      var was = cards[ri], had = was.indexOf(N.nav.cur) >= 0, keep = was[mem[ri] || 0], at = 0;
+      r.cs.forEach(function (c, i) { if (keep && c._post.id === keep._post.id) at = i; });
+      r.row.className = rowEls[ri].className; rowsEl.replaceChild(r.row, rowEls[ri]);
+      defs[ri] = r.d; rowEls[ri] = r.row; tracks[ri] = r.tr; cards[ri] = r.cs; rowObjs[ri] = r; mem[ri] = at; rowWin[ri] = undefined;
+      recalcTops();
+      instant(root, function () { ui.slideTo(r.tr, r.cs[at]._x); if (had) N.nav.focus(r.cs[at], true); });
+      windowRow(ri, at);
     }
     var tmRows = {}, tmFeeds = [];
     function tmSetup() {
@@ -1059,7 +1073,7 @@
     var recent = key(N.t('recentSearch'), 'recent-search', openRecent);
     panel.appendChild(recent);
     recent.style.display = recents().length ? '' : 'none';
-    var sug = el('div', 'sug'), sugW = el('div', 'sug-w'), sugs = [], pool = null, inPool = {}, picking = null, hint = panel.querySelector('.kb-hint');
+    var sug = el('div', 'sug'), sugW = el('div', 'sug-w'), sugs = [], pool = null, inPool = {}, picking = null, listed = [], ranks = {}, hint = panel.querySelector('.kb-hint');
     sug.appendChild(sugW); panel.appendChild(sug);
     sugW.reveal = function (e) {
       sugW.style.transform = 'translateY(' + -Math.max(0, Math.min(e.offsetTop - 104, sugW.offsetHeight - sug.clientHeight)) + 'px)';
@@ -1179,6 +1193,7 @@
     }
     function paintNames() {
       var want = nameKey(q), hits = [], seen = {}, had = sugs.indexOf(N.nav.cur), old = had >= 0 ? sugs[had]._name : '';
+      ranks = {};
       if (want) {
         fillPool();
         pool.forEach(function (x) {
@@ -1188,6 +1203,7 @@
           }
         });
         hits.sort(function (a, b) { return a.r - b.r || b.x.w - a.x.w; });
+        hits.forEach(function (h) { if (h.x.p) ranks[h.x.p.id] = h.r; });
         // the same film from the bundled list is left out when 30nama's own entry is there
         hits.forEach(function (h) { if (h.x.p) seen[h.key + h.x.y] = 1; });
         hits = hits.filter(function (h) {
@@ -1196,6 +1212,7 @@
           return (seen[h.key + h.x.y] = true);
         }).slice(0, 12);
       }
+      listed = hits;
       sugW.innerHTML = ''; sugs = hits.map(function (h) {
         var b = el('button', 'key sug-i f fl'); b._name = h.name;
         b.appendChild(mark(h.name)); if (h.x.y) b.appendChild(el('span', 'sug-y tab', String(h.x.y)));
@@ -1243,31 +1260,58 @@
       for (var k = lo; k < hi; k++) { var cc = rg.children[k].card; if (cc) ui.load(cc); }
     });
 
+    function addResult(p, i) {
+      var cell = ui.cell(p); if (i < 12) { cell.classList.add('fadein'); cell.style.animationDelay = (i * 15) + 'ms'; }
+      cell.card.onclick = function () { remember(); N.go('details', { id: p.id }); };
+      resultCards.push(cell.card);
+      cell.card.onnav = function (dir) {
+        return ui.gridNav(resultCards, i, RESULT_COLS, dir, function (edge) {
+          if (edge === 'left' || edge === 'right') {
+            if (ui.step(edge) < 0) return keyboardMem && root.contains(keyboardMem) ? keyboardMem : grid.firstChild;
+          }
+          return true;
+        });
+      };
+      cell.card.onfocus2 = function () {
+        N.prefetch.focus(p); sWin.run(i);
+        if (i >= resultCards.length - 2 * RESULT_COLS) more();
+      };
+      rg.appendChild(cell);
+    }
+    // the next page of results, asked for shortly before the last rows are reached
+    function more() {
+      var s = shown; if (!s || !s.q || s.busy || s.page >= s.pages) return; s.busy = true;
+      N.api.cached('search', { query: s.q, streamonly: 0, page: s.page + 1 }, N.api.P.search).then(function (r) {
+        s.busy = false; if (dead || shown !== s) return;
+        s.page++; var have = {}; s.posts.forEach(function (p) { have[p.id] = 1; });
+        var fresh = ((r && r.posts) || []).filter(function (p) { return !have[p.id]; });
+        fresh.forEach(function (p) { s.posts.push(p); addResult(p, resultCards.length); });
+        addNames(fresh);
+        var at = resultCards.indexOf(N.nav.cur); if (at >= 0) sWin.run(at);
+        if (at >= resultCards.length - 2 * RESULT_COLS) more();
+      }).catch(function () { s.busy = false; });
+    }
+    // "posts" with "extra" put in by how well the name fits, each title once
+    function placed(posts, extra) {
+      var out = posts.slice(), have = {}, rank = function (p) { return ranks[p.id] === undefined ? 9 : ranks[p.id]; };
+      out.forEach(function (p) { have[p.id] = 1; });
+      extra.forEach(function (p) {
+        if (!p || have[p.id]) return; have[p.id] = 1;
+        var i = 0; while (i < out.length && rank(out[i]) <= rank(p)) i++;
+        out.splice(i, 0, p);
+      });
+      return out;
+    }
+    function results(posts, term, page, pages) { show(posts, N.t('topResults'), ''); shown.q = term; shown.page = page; shown.pages = pages; }
     function show(posts, header, msg, focusIdx) {
-      shown = { posts: posts, header: header, msg: msg };
+      shown = { posts: posts, header: header, msg: msg, q: '', page: 1, pages: 1 };
       clearTimeout(swT); rg.classList.add('sw');
       swT = setTimeout(function () {
         if (dead) return;
         var restoreIndex = focusIdx >= 0 ? focusIdx : resultCards.indexOf(N.nav.cur);
         rg.innerHTML = ''; resultCards = []; rh.textContent = header;
         if (msg) { var m = el('div', 'nores', msg); m.style.flexBasis = '100%'; m.style.position = 'relative'; m.style.top = '0'; m.style.marginBottom = '24px'; rg.appendChild(m); }
-        posts.forEach(function (p, i) {
-          var cell = ui.cell(p); if (i < 12) { cell.classList.add('fadein'); cell.style.animationDelay = (i * 15) + 'ms'; }
-          cell.card.onclick = function () { remember(); N.go('details', { id: p.id }); };
-          resultCards.push(cell.card);
-          cell.card.onnav = function (dir) {
-            return ui.gridNav(resultCards, i, RESULT_COLS, dir, function (edge) {
-              if (edge === 'left' || edge === 'right') {
-                if (ui.step(edge) < 0) return keyboardMem && root.contains(keyboardMem) ? keyboardMem : grid.firstChild;
-              }
-              return true;
-            });
-          };
-          cell.card.onfocus2 = function () {
-            N.prefetch.focus(p); sWin.run(i);
-          };
-          rg.appendChild(cell);
-        });
+        shown.posts.forEach(addResult);
         for (var k = 0; k < rg.children.length && k < 12; k++) if (rg.children[k].card) ui.load(rg.children[k].card);
         rw.style.transition = 'none'; rw._ty = null; rw.style.transform = ''; void rw.offsetWidth; rw.style.transition = '';
         rg.classList.remove('sw');
@@ -1283,14 +1327,27 @@
       if (!qq) { popular('', my); return; }
       N.api.cached('search', { query: qq, streamonly: 0, page: 1 }, N.api.P.search).then(function (r) {
         if (dead || my !== seq) return;
-        if (r.posts && r.posts.length) { addNames(r.posts); paintNames(); }
-        if (!r.posts || !r.posts.length) { popular(N.t('nothingFor') + ' “' + qq + '”', my); return; }
-        show(r.posts, N.t('topResults'), '');
+        var posts = r.posts || [], pages = Number(r.pages) || 1;
+        addNames(posts); paintNames();
+        // a name listed under the keyboard has its picture here too, also when 30nama has it on a later page
+        posts = placed(posts, listed.map(function (h) { return h.x.p; }));
+        if (posts.length) results(posts, qq, 1, pages); else popular(N.t('nothingFor') + ' “' + qq + '”', my);
+        // names from the bundled lists have no picture yet: ask 30nama for the best few
+        var ask = listed.filter(function (h) { return !h.x.p && h.r < 3; }).slice(0, 6);
+        if (ask.length) Promise.all(ask.map(function (h) { return N.discover.lookup(h.x.c).catch(function () { return null; }); })).then(function (found) {
+          found = found.filter(Boolean); if (dead || my !== seq || !found.length) return;
+          addNames(found); paintNames();
+          var s = shown && shown.q === qq ? shown : null, all = placed(s ? s.posts : [], found);
+          if (s && all.length === s.posts.length) return;
+          if (!s || resultCards.indexOf(N.nav.cur) < 0) { results(all, qq, s ? s.page : 1, s ? s.pages : pages); return; }
+          // the viewer is among the pictures: nothing there may move, so the new ones go last
+          all.filter(function (p) { return s.posts.indexOf(p) < 0; }).forEach(function (p) { s.posts.push(p); addResult(p, resultCards.length); });
+        });
       }).catch(function (e) { if (!dead && my === seq) popular(N.t('error') + '. ' + N.t('tryAgain'), my); });
     }
     layout();
     qt.textContent = q; ph.style.display = q ? 'none' : '';
-    if (restore && restore.posts) show(restore.posts, restore.header, restore.msg, restore.idx);
+    if (restore && restore.posts) { show(restore.posts, restore.header, restore.msg, restore.idx); shown.q = restore.rq || ''; shown.page = restore.page || 1; shown.pages = restore.pages || 1; }
     else popular('');
     if (q) paintNames();
     N.nav.focus(restore && restore.name && sugs.filter(function (b) { return b._name === restore.name; })[0] || grid.firstChild);
@@ -1300,7 +1357,7 @@
       focusState: function () {
         return {
           q: q, kbLang: kbLang,
-          posts: shown && shown.posts, header: shown && shown.header, msg: shown && shown.msg,
+          posts: shown && shown.posts, header: shown && shown.header, msg: shown && shown.msg, rq: shown && shown.q, page: shown && shown.page, pages: shown && shown.pages,
           idx: resultCards.indexOf(N.nav.cur), name: sugs.indexOf(N.nav.cur) >= 0 ? N.nav.cur._name : ''
         };
       }
@@ -1666,6 +1723,7 @@
         p.appendChild(opt(N.t('autoplay'), onOff, function () { return N.store.get('autoplay', true); }, function (v) { N.store.set('autoplay', v); }));
       },
       display: function (p) {
+        p.appendChild(opt(N.t('openSound'), onOff, function () { return N.store.get('openSound', true); }, function (v) { N.store.set('openSound', v); if (v) N.chime.play(); }));
         p.appendChild(opt(N.t('reduce'), onOff.slice().reverse().map(function (x) { return x; }), function () { return N.store.get('calm', false); }, function (v) {
           N.store.set('calm', v); document.body.classList.toggle('calm', v);
         }));

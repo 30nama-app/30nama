@@ -105,6 +105,21 @@ private class TitleNames {
         return hits.filter { hit -> hit.known.post != null || (-1..1).none { hit.key to hit.known.year + it in seen } && seen.add(hit.key to hit.known.year) }
             .take(limit).map { Match(it.known.id, it.name, it.known.year, it.known.post, it.known.listed) }
     }
+    /** [posts] with [extra] put in by how well the name fits, each title once. */
+    fun placed(extra: List<Post>, posts: List<Post>, text: String, fa: Boolean): List<Post> {
+        val wanted = key(text)
+        val concerned = (extra + posts).map { "p" + it.id }.toSet()
+        val ranks = pool.filter { it.id in concerned }.associate { known ->
+            known.id to ((if (fa) known.names.reversed() else known.names).firstNotNullOfOrNull { rank(it.second, wanted) } ?: 9)
+        }
+        fun rank(post: Post) = ranks["p" + post.id] ?: 9
+        val out = posts.toMutableList()
+        for (post in extra) if (out.none { it.id == post.id }) {
+            val at = out.indexOfFirst { rank(it) > rank(post) }
+            out.add(if (at < 0) out.size else at, post)
+        }
+        return out
+    }
     private companion object {
         val bundled by lazy { Discover.bundled.map { Known(it.imdb, it.title, "", it.year, 4.0, null, it) } }
         fun rank(key: String, wanted: String): Int? {
@@ -199,7 +214,22 @@ private class SearchModel(private val store: AppStore, private val scope: Corout
             results = ((if (number > 1) results else emptyList()) + result.posts).distinctBy { it.id }
             known.add(result.posts)
             showNames()
+            // A title that is known by name has its picture here too, also when 30nama has it on a later page.
+            if (number == 1) results = known.placed(names.mapNotNull { it.post }, results, term, store.fa)
             if (results.isNotEmpty()) store.rememberSearch(term)
+            if (number == 1) {
+                // Names from the bundled lists have no picture yet: ask 30nama for them.
+                loading = results.isEmpty()
+                for (listed in names.mapNotNull { it.listed }) {
+                    val post = attempt { Discover.lookup(listed, store) } ?: continue
+                    if (term != this.term) return
+                    known.add(listOf(post))
+                    results = known.placed(listOf(post), results, term, store.fa)
+                }
+                if (term != this.term) return
+                showNames()
+                if (results.isNotEmpty()) return // "loading" may belong to the next page by now
+            }
         } catch (problem: CancellationException) { throw problem } catch (problem: Exception) { error = problem.readable }
         loading = false
     }

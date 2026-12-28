@@ -415,9 +415,11 @@ class AppStore(context: Context) {
         }
         return (records + localProgress(seen).filter { onDeviceOnly || System.currentTimeMillis() - it.updated < 14 * DAY }).distinctBy { it.id }.sortedByDescending { it.updated }
     }
-    /** Started on this device and not known to 30nama. */
+    /** 30nama had this position, so a title it leaves out was removed or finished there. Otherwise the report got lost and the title stays. */
+    private fun reached(record: ProgressRecord) = data.serverProgress[record.id].let { it != null && it.fileID == record.fileID && abs(it.time - record.time) <= 90 }
+    /** Started on this device, and left out by 30nama without having had the position. */
     fun localProgress(seen: Set<String> = emptySet()) = data.history.values.filter {
-        it.id !in seen && it.id !in data.serverProgress && (!it.finished || readyForNext(it.id) != null) && it.id !in data.dismissed
+        it.id !in seen && !reached(it) && (!it.finished || readyForNext(it.id) != null) && it.id !in data.dismissed
     }
 
     // Playback

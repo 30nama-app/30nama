@@ -34,6 +34,7 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
       window.testPosts=posts;N.api.init=function(){return Promise.resolve();};
       N.api.get=function(action,p){
        if(action==='home_stream')return Promise.resolve({hero_header:{posts:posts.slice(0,3)},suggested:{posts:posts},movies:{posts:posts},new_releases:{posts:posts}});
+       if(action==='search'&&p.query==='title 3')return Promise.resolve({posts:p.page===2?posts.slice(9,14):posts.slice(0,9),pages:2});
        if(action==='search')return Promise.resolve({posts:p.query==='none'?[]:posts.slice(0,17)});
        if(action==='archive')return new Promise(function(resolve){setTimeout(function(){resolve({posts:posts.slice((p.page-1)*14,p.page*14),pages:3,total:35});},100);});
        if(action==='user_list' && p.action==='list')return Promise.resolve({posts:posts.slice(0,17),pages:1,total:17});
@@ -47,7 +48,7 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
     return route.fulfill({contentType:rel.endsWith('.css')?'text/css':rel.endsWith('.js')?'application/javascript':'text/html',body});
    } catch(e) {return route.fulfill({status:404,body:''});}
  });
- await page.addInitScript(({lang})=>{localStorage.setItem('n30.guest','true');localStorage.setItem('n30.lang',JSON.stringify(lang));localStorage.setItem('n30.calm','true');localStorage.setItem('n30.taste',JSON.stringify({guest:{marks:{},asked:true}}));},{lang});
+ await page.addInitScript(({lang})=>{localStorage.setItem('n30.guest','true');localStorage.setItem('n30.lang',JSON.stringify(lang));localStorage.setItem('n30.calm','true');localStorage.setItem('n30.openSound','false');localStorage.setItem('n30.taste',JSON.stringify({guest:{marks:{},asked:true}}));},{lang});
  await page.goto('http://tv.test/'); await page.waitForSelector('.home .card'); await page.waitForTimeout(1600);
  const check=async (name,fn)=>{const r=await page.evaluate(fn);assert(r.ok,lang+': '+name,r);};
  await check('unofficial sidebar mark renders with visible dimensions',()=>{const e=document.querySelector('.rail-brand .mark'),r=e.getBoundingClientRect();return {ok:e.tagName.toLowerCase()==='img'&&r.width>0&&r.height>0&&e.naturalWidth>0};});
@@ -110,6 +111,17 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await check('recent searches use a scoped remote menu',()=>({ok:!!N.nav.cur.closest('.recent-menu')&&N.nav.scopes.length===1}));
  await page.keyboard.press('Enter');await page.waitForTimeout(800);
  await check('recent search restores results without typing',()=>({ok:!document.querySelector('.recent-menu')&&document.querySelector('.qt').textContent==='test'&&document.querySelectorAll('.rgrid .card').length===17}));
+ // "title 3" is in the names of 3 and 30 to 35, which 30nama's own first page of results mostly leaves out; page 2 has 10 to 14.
+ await page.evaluate(()=>N.go('search',{},{reset:true}));await page.waitForSelector('.rgrid .card');await page.waitForTimeout(500);
+ await page.keyboard.type('title 3');await page.waitForTimeout(1100);
+ await check('every listed name has its picture among the results',()=>{const ids=[...document.querySelectorAll('.rgrid .card')].map(c=>c._post.id);return {ok:[3,30,31,32,33,34,35].every(i=>ids.includes(i))&&new Set(ids).size===ids.length&&ids[0]>=3&&ids.indexOf(35)<ids.indexOf(1),ids};});
+ await page.evaluate(()=>N.nav.focus(document.querySelector('.rgrid .card')));
+ for(let i=0;i<5;i++)await page.keyboard.press('ArrowDown');await page.waitForTimeout(500);
+ await check('scrolling the results loads the next page once',()=>{const ids=[...document.querySelectorAll('.rgrid .card')].map(c=>c._post.id);return {ok:[10,11,12,13,14].every(i=>ids.includes(i))&&new Set(ids).size===ids.length&&!!N.nav.cur.closest('.rgrid'),ids};});
+ // A name from the bundled lists has no picture until 30nama is asked for it.
+ await page.evaluate(()=>{const real=N.discover.lookup;N.discover.lookup=c=>c.t==='The Godfather'?Promise.resolve(Object.assign({},testPosts[0],{id:900,title:{english:'The Godfather'}})):Promise.resolve(null);window.realLookup=real;N.go('search',{},{reset:true});});
+ await page.waitForSelector('.rgrid .card');await page.waitForTimeout(500);await page.keyboard.type('godfather');await page.waitForTimeout(1300);
+ await check('a bundled name gets its picture among the results',()=>{const ids=[...document.querySelectorAll('.rgrid .card')].map(c=>c._post.id);N.discover.lookup=realLookup;return {ok:ids[0]===900&&ids.length===18,ids};});
  await page.evaluate(()=>N.go('archive',{slug:'movies',name:'Movies'},{reset:true}));await page.waitForSelector('.ggrid .card');await page.waitForTimeout(350);
  await check('archive uses seven columns',()=>{const a=[...document.querySelectorAll('.ggrid .gcell')];return {ok:a[6].offsetTop===a[0].offsetTop&&a[7].offsetTop>a[0].offsetTop};});
  for(let i=0;i<18;i++)await page.keyboard.press('ArrowDown');await page.waitForTimeout(250);
@@ -140,6 +152,47 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.waitForFunction(()=>N.player.be&&!N.player.loading);
  await page.keyboard.press('Enter');await page.keyboard.press('Enter');await page.keyboard.press('Escape');await page.keyboard.press('Escape');
  await check('AVPlay start, pause, resume, close and UI restoration',()=>({ok:!N.player.open&&!document.body.classList.contains('playing')&&avCalls.includes('open')&&avCalls.includes('pause')&&avCalls.includes('close')&&document.body.contains(N.nav.cur),calls:avCalls}));
+ // Down shows the controls first, then the episodes. The next episode starts when the bar is full, without the browser's help.
+ await page.evaluate(()=>{
+  window.ends=[];const it=n=>({info:{file_id:'e'+n,season:1,episode:n},options:{end:100},file:{m3u8:'https://offline.invalid/test.m3u8'}});
+  Object.defineProperty(HTMLElement.prototype,'onanimationend',{configurable:true,set(){}});
+  webapis.avplay.setListener=l=>{window.avl=l;};N.player.start(testPosts[0],[it(1),it(2),it(3)],0);
+ });await page.waitForFunction(()=>N.player.be&&!N.player.loading);await page.evaluate(()=>N.player.hideChrome());
+ await page.keyboard.press('ArrowDown');
+ await check('the first Down shows the controls only',()=>({ok:!document.getElementById('osd').classList.contains('off')&&!document.getElementById('player-eps').classList.contains('open')}));
+ await page.keyboard.press('ArrowDown');
+ await check('the second Down opens the episodes',()=>({ok:document.getElementById('player-eps').classList.contains('open')}));
+ await page.keyboard.press('Escape');await page.keyboard.press('Enter');await page.waitForTimeout(700);
+ const icon=()=>page.evaluate(()=>document.getElementById('pglyph').classList.contains('hold')&&N.player.open);const held=await icon();
+ await page.keyboard.press('Escape');const gone=!(await icon())&&await page.evaluate(()=>N.player.open&&N.player.paused&&document.getElementById('osd').classList.contains('off'));
+ await page.keyboard.press('ArrowDown');const back=await icon();
+ assert(held&&gone&&back,lang+': Back hides the pause icon with the controls, and a key brings both back',{held,gone,back});
+ await page.keyboard.press('Enter');await page.evaluate(()=>avl.oncurrentplaytime(101000));await page.waitForSelector('#upnext.count');
+ await page.keyboard.press('ArrowDown');await page.keyboard.press('Escape').catch(()=>{});
+ await page.evaluate(()=>{if(document.getElementById('player-eps').classList.contains('open'))N.player.closeEps();});
+ const shown=await page.evaluate(()=>document.getElementById('upnext').classList.contains('show'));assert(shown,lang+': the next episode card stays after a key');
+ await page.waitForFunction(()=>N.player.index===1&&N.player.be&&!N.player.loading,null,{timeout:14000}).catch(()=>{});
+ await check('the next episode starts by itself',()=>({ok:N.player.index===1&&N.player.open,index:N.player.index}));
+ // A direct file goes through the helper, waits for more when the link is too slow, and is opened directly when that fails.
+ await page.evaluate(()=>{
+  N.player.close();window.opened=[];window.state='';const av=webapis.avplay;av.getVersion=()=>'1';av.open=u=>opened.push(u);av.play=()=>{state='play';};av.pause=()=>{state='pause';};
+  av.getTotalTrackInfo=()=>[{index:1,type:'AUDIO',extra_info:'{}'}];av.getCurrentStreamInfo=()=>[];window.tizen=window.tizen||{};tizen.application=tizen.application||{};
+  window.near={id:'a',src:'http://127.0.0.1:8130/ahead/a/film.mkv',size:12e8,pos:0,ahead:0,cap:2e8};N.ahead.warm=()=>Promise.resolve(true);
+  N.ahead.open=()=>Promise.resolve(Object.assign({},near));N.ahead.stat=()=>Promise.resolve(near);N.ahead.close=()=>{};
+  N.player.start(testPosts[0],[{info:{},file:{m3u8:[{label:'1080p',direct:true,h:1080,p:{h:1080},'default':'https://offline.invalid/film.1080p.mkv'}]}}],0);
+ });await page.waitForFunction(()=>opened.length===1&&!N.player.loading);
+ const clock=await page.evaluate(()=>{const real=Date.now;Date.now=()=>real()+9000;avl.onbufferingstart();avl.onbufferingcomplete();const r={state};Date.now=real;return r;});
+ await page.waitForTimeout(2100);Object.assign(clock,await page.evaluate(()=>{const e=document.getElementById('player-spin'),b=e.getBoundingClientRect();return {spin:!e.classList.contains('hidden'),corner:b.width<50&&b.left>1800&&b.top>980,box:b.toJSON()};}));
+ await page.screenshot({path:path.join(out,lang+'-player-loading.png')});
+ assert(clock.state==='pause'&&clock.spin&&clock.corner,lang+': a slow link waits for more of the file',clock);
+ await page.evaluate(()=>{near.ahead=19e7;});await page.waitForFunction(()=>state==='play',null,{timeout:4000}).catch(()=>{});
+ await check('playback goes on once enough is ready, and the bar shows it',()=>({ok:state==='play'&&document.getElementById('player-spin').classList.contains('hidden')&&N.player.be.buffered()>18,buffered:N.player.be.buffered()}));
+ const moving=await page.evaluate(async()=>{avl.oncurrentplaytime(20000);await new Promise(r=>setTimeout(r,300));avl.onbufferingstart();let seen=false;for(let i=1;i<14;i++){avl.oncurrentplaytime(20000+i*200);await new Promise(r=>setTimeout(r,200));seen=seen||!document.getElementById('player-spin').classList.contains('hidden');}return {seen,state};});
+ assert(!moving.seen&&moving.state==='play',lang+': no loading icon while the picture moves',moving);
+ await page.evaluate(()=>{N.player.menuTab='quality';N.player.openMenu();});await check('the quality menu says how much is ready',()=>({ok:document.querySelector('.pm-h').textContent.includes('181 MB'),text:document.querySelector('.pm-h').textContent}));await page.evaluate(()=>N.player.closeMenu());
+ await page.evaluate(()=>{avl.oncurrentplaytime(30000);avl.onerror('fixture');});await page.waitForFunction(()=>opened.length===2&&!N.player.loading);
+ await check('a failing helper leaves the player with the file itself',()=>({ok:opened[0]===near.src&&opened[1]==='https://offline.invalid/film.1080p.mkv'&&N.player.be.time()===30,opened}));
+ await page.evaluate(()=>{N.player.close();delete webapis.avplay.getVersion;webapis.avplay.getTotalTrackInfo=()=>[];});
  // Explicit web engine and AVPlay-to-web fallback share one control surface.
  await page.evaluate(()=>{
   const v=document.getElementById('video');v.play=()=>Promise.resolve();v.pause=()=>{};v.load=()=>{};
@@ -164,6 +217,20 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.evaluate(()=>{N.progress.save(1,{info:{file_id:'history'}},30,120,testPosts[0]);N.nav.focus(document.querySelector('.sorts [class*=pill]:last-child'),true);});
  await page.evaluate(()=>Array.from(document.querySelectorAll('.sorts .pill')).find(e=>e._k==='history').click());await page.waitForTimeout(300);
  await check('history tab displays locally recorded titles',()=>({ok:document.querySelectorAll('.ggrid .card').length===1&&document.querySelector('.ggrid .card')._post.id===1}));
+ // 30nama's resume list may come after Home is drawn: a title that only it lists must still appear.
+ await page.evaluate(()=>{
+  const p=testPosts,cached=N.api.cached,fresh=N.api.fresh;window.undo=()=>{N.api.cached=cached;N.api.fresh=fresh;['wpLocal','wpServer','wpPosts'].forEach(k=>N.store.del(k));};
+  N.wp.keep({post_id:21,file_id:'a',time:300,duration:1000},{},p[20]);
+  N.api.fresh=(a,...x)=>a==='continue_watching'?false:fresh(a,...x);
+  N.api.cached=(a,...x)=>a==='continue_watching'?new Promise(ok=>setTimeout(()=>ok({posts:[Object.assign({},p[29],{continue_watching:{file_id:'b',time:500,duration:1000}})]}),1500)):cached(a,...x);
+  N.go('home',{},{reset:true});
+ });
+ await page.waitForSelector('.home .hrow .card');
+ const resume=()=>page.evaluate(()=>[...document.querySelector('.hrow').querySelectorAll('.card')].map(c=>c._post.id).sort().join());
+ const first=await resume();await page.evaluate(()=>N.nav.focus(document.querySelector('.hrow .card'),true));await page.waitForTimeout(1900);
+ const later=await resume(),kept=await page.evaluate(()=>N.nav.cur&&N.nav.cur._post&&N.nav.cur._post.id===21&&document.body.contains(N.nav.cur));
+ assert(first==='21'&&later==='21,30'&&kept,lang+': a late resume list is added to the row, and the focus stays',{first,later,kept});
+ await page.screenshot({path:path.join(out,lang+'-resume.png')});await page.evaluate(()=>undo());
  // Who is watching: six profiles fit, a chosen one has its own empty lists, and nobody loses theirs.
  await page.evaluate(()=>{N.store.set('lists',{});for(let i=0;i<5;i++)N.profiles.save(undefined,'Profile number '+i,N.profiles.freeColor());N.go('profiles',{first:true},{reset:true});});
  await page.waitForSelector('.who-p');await page.waitForTimeout(300);await page.screenshot({path:path.join(out,lang+'-profiles.png')});
@@ -180,4 +247,4 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  console.log(JSON.stringify({browser:report.browser,baseline,compat,passed:results.filter(x=>x.pass).length,failed:results.filter(x=>!x.pass).length,errors},null,2));
  if(results.some(x=>!x.pass))process.exitCode=1;
  } finally {await browser.close();}
-})().catch(e=>{console.error(e);process.exitCode=1;});
+})().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>process.exit()); // Playwright sometimes keeps Node open after the browser has closed
