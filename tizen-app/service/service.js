@@ -1,7 +1,7 @@
 /* The app's helper on the TV, for this TV only (127.0.0.1). It starts when it is needed and stops by itself.
    1. The trailer page: YouTube refuses to play inside a page without a web address, and a TV app has none.
    2. Downloading ahead: Samsung's player keeps only about 32 MB of a file, a few seconds of a large one. The helper
-      keeps far more, also while paused, and the player reads from it. */
+      keeps some minutes, also while paused, and the player reads from it. */
 var http = require('http'), https = require('https'), url = require('url'), fs = require('fs'), os = require('os');
 var PORT = 8130, IDLE = 20 * 60000, last = Date.now();
 // The same page as android-app/tv/src/main/assets/host/trailer.html.
@@ -53,6 +53,9 @@ var PAGE = [
 
 /* ---------- downloading ahead ---------- */
 var MB = 1048576, PART = 2 * MB, LINES = 3, SLEEP = 60000, files = {};
+// Counted in minutes of the film, not in megabytes, so an episode takes little data. After a jump only one minute is
+// fetched until the viewer has stayed there for a while: looking around in a film must not use up a limited connection.
+var FULL = 300, SHORT = 60, SETTLE = 20000;
 var agents = { 'http:': new http.Agent({ keepAlive: true, maxSockets: 6 }), 'https:': new https.Agent({ keepAlive: true, maxSockets: 6 }) };
 
 // How much to keep: 40% of what is free, up to 256 MB (Samsung closes apps that take too much). Asked again every second, so it shrinks when the TV needs memory.
@@ -86,9 +89,9 @@ function fetchPart(f, from, to, hops, done) {
 function load(f, i) {
   var c = f.parts[i], size = Math.min(PART, f.size - i * PART), over = false;
   if (!c) {
-    try { c = f.parts[i] = { buf: Buffer.allocUnsafeSlow(size), got: 0, size: size, stop: null }; } catch (e) { f.cap = Math.max(8 * MB, Math.floor(f.cap / 2)); return; }
+    try { c = f.parts[i] = { buf: Buffer.allocUnsafeSlow(size), got: 0, size: size, stop: null, used: 0 }; } catch (e) { f.cap = Math.max(8 * MB, Math.floor(f.cap / 2)); return; }
   }
-  f.busy++;
+  f.busy++; c.used = Date.now();
   function end(e) {
     if (over) return; over = true; f.busy--; c.stop = null;
     if (c.got === c.size) f.fails = 0;
@@ -111,15 +114,23 @@ function load(f, i) {
   });
   c.stop = function () { end('cut'); get.abort(); };
 }
+// how many bytes to have ready after the place the player reads
+function limit(f) {
+  var most = Math.floor(f.cap * 7 / 8), rate = f.secs ? f.size / f.secs : 0, s = Date.now() - f.jumped < SETTLE ? SHORT : FULL;
+  if (!rate) return Math.min(most, 32 * MB); // the length is not known yet
+  // the player itself already holds what lies between the picture and that place
+  return Math.min(most, Math.max(4 * PART, SHORT * rate, Math.min(s * rate, (f.time + s) * rate - f.pos)));
+}
 // decide what to keep and what to download next, starting at the place the player reads
 function pump(f) {
   if (f.gone || f.bad || Date.now() - f.seen > SLEEP) return;
-  var first = Math.floor(f.pos / PART), last = Math.min(f.count, first + Math.floor(f.cap / PART)) - 1, want = [], i;
+  var first = Math.floor(f.pos / PART), last = Math.min(f.count - 1, Math.floor((f.pos + limit(f)) / PART)), want = [], i;
   f.readers.forEach(function (r) { if (r !== f.main) want.push(Math.floor(r.at / PART)); });
-  Object.keys(f.parts).forEach(function (k) {
-    k = Number(k); if ((k >= first - 1 && k <= last) || k === 0 || want.indexOf(k) >= 0) return;
-    var c = f.parts[k]; delete f.parts[k]; if (c.stop) c.stop();
-  });
+  // What was downloaded stays until its memory is needed, the longest unused first, so jumping back costs no data.
+  var all = Object.keys(f.parts).map(Number), rest = all.filter(function (k) { return (k < first || k > last) && want.indexOf(k) < 0; });
+  rest.forEach(function (k) { if (f.parts[k].stop) f.parts[k].stop(); });
+  var over = rest.length + last - first + 1 + want.length - Math.floor(f.cap / PART);
+  rest.filter(function (k) { return k > 0; }).sort(function (a, b) { return f.parts[a].used - f.parts[b].used; }).slice(0, Math.max(0, over)).forEach(function (k) { delete f.parts[k]; });
   if (Date.now() < f.rest) return;
   for (i = first; i <= last; i++) want.push(i);
   for (i = 0; i < want.length && f.busy < f.lines; i++) {
@@ -129,6 +140,8 @@ function pump(f) {
 }
 function wake(f) { f.readers.slice().forEach(function (r) { flow(f, r); }); pump(f); }
 function drop(f, r) { var i = f.readers.indexOf(r); if (i >= 0) f.readers.splice(i, 1); r.over = true; if (f.main === r) f.main = null; }
+// this read is where the film plays
+function lead(f, r) { if (Math.abs(r.at - f.pos) > 2 * PART) f.jumped = Date.now(); f.main = r; f.pos = r.at; }
 // hand the player what is there. A second, short read (the index at the end of a file) must not move the download place
 function flow(f, r) {
   if (f.bad) { drop(f, r); r.res.destroy(); return; }
@@ -137,8 +150,8 @@ function flow(f, r) {
     if (n <= 0) break;
     n = Math.min(n, 262144);
     r.full = !r.res.write(c.buf.slice(r.at - i * PART, r.at - i * PART + n));
-    r.at += n; r.sent += n; f.seen = Date.now();
-    if (!f.main || r.sent >= 4 * MB) f.main = r;
+    r.at += n; r.sent += n; f.seen = c.used = Date.now();
+    if (f.main !== r && (!f.main || r.sent >= 4 * MB)) lead(f, r);
     if (f.main === r) f.pos = r.at;
   }
   if (!r.over && r.at >= r.end) { drop(f, r); r.res.end(); }
@@ -153,7 +166,7 @@ function serve(f, req, res) {
   res.writeHead(m ? 206 : 200, h);
   if (req.method === 'HEAD') { res.end(); return; }
   var r = { at: from, end: to + 1, sent: 0, res: res, full: false, over: false };
-  f.seen = Date.now(); f.readers.push(r); if (!f.main) { f.main = r; f.pos = from; }
+  f.seen = Date.now(); f.readers.push(r); if (!f.main) lead(f, r);
   res.on('drain', function () { r.full = false; flow(f, r); pump(f); });
   res.on('close', function () { drop(f, r); }); res.on('error', function () { drop(f, r); });
   flow(f, r); pump(f);
@@ -163,11 +176,11 @@ function forget(f) { f.gone = true; delete files[f.id]; f.readers.slice().forEac
 function stat(f) {
   var i = Math.floor(f.pos / PART), at = f.pos, c;
   while ((c = f.parts[i]) && c.got) { at = Math.max(at, i * PART + c.got); if (c.got < c.size) break; i++; }
-  return { id: f.id, size: f.size, pos: f.pos, ahead: at - f.pos, cap: f.cap, bad: f.bad };
+  return { id: f.id, size: f.size, pos: f.pos, ahead: at - f.pos, cap: limit(f), bad: f.bad };
 }
 function openFile(q, tries, done) {
   Object.keys(files).forEach(function (k) { forget(files[k]); }); // one film at a time, and some servers allow one connection
-  var f = { id: '', url: q.url, at: q.url, agent: String(q.agent || 'Mozilla/5.0'), size: 0, count: 0, type: '', parts: {}, readers: [], main: null, pos: 0, busy: 0, lines: LINES, fails: 0, rest: 0, cap: 0, seen: Date.now(), bad: false, gone: false };
+  var f = { id: '', url: q.url, at: q.url, agent: String(q.agent || 'Mozilla/5.0'), size: 0, count: 0, type: '', parts: {}, readers: [], main: null, pos: 0, busy: 0, lines: LINES, fails: 0, rest: 0, cap: 0, seen: Date.now(), secs: 0, time: 0, jumped: Date.now(), bad: false, gone: false };
   fetchPart(f, 0, 1, 0, function (e, res) {
     var m = !e && /\/(\d+)$/.exec(res.headers['content-range'] || '');
     if (res) res.resume();
@@ -177,10 +190,10 @@ function openFile(q, tries, done) {
     files[f.id] = f; pump(f); done(stat(f));
   });
 }
-// POST /ahead opens a file, GET /ahead/ID says how far it is, POST /ahead/ID closes it, GET /ahead/ID/film.mkv is the file
+// POST /ahead opens a file, GET /ahead/ID?secs=LENGTH&time=NOW says how far it is, POST /ahead/ID closes it, GET /ahead/ID/film.mkv is the file
 function ahead(req, res, h) {
   function json(code, v) { h['Content-Type'] = 'application/json'; res.writeHead(code, h); res.end(JSON.stringify(v)); }
-  var m = /^\/ahead(?:\/([0-9a-f]{24})(\/film\.\w+)?)?$/.exec(req.url), f = m && m[1] && files[m[1]], body = '';
+  var u = url.parse(req.url, true), m = /^\/ahead(?:\/([0-9a-f]{24})(\/film\.\w+)?)?$/.exec(u.pathname), f = m && m[1] && files[m[1]], body = '';
   if (m && !m[1] && req.method === 'POST') {
     req.on('data', function (d) { body += d; if (body.length > 16384) req.destroy(); });
     req.on('end', function () {
@@ -193,6 +206,7 @@ function ahead(req, res, h) {
   if (!f) { json(404, {}); return; }
   if (m[2]) { serve(f, req, res); return; }
   if (req.method === 'POST') { forget(f); json(200, {}); return; }
+  f.secs = Number(u.query.secs) || f.secs; f.time = Number(u.query.time) || 0;
   f.seen = Date.now(); f.cap = room(Object.keys(f.parts).length * PART); pump(f); json(200, stat(f));
 }
 setInterval(function () { // the app was closed or left: give the memory back

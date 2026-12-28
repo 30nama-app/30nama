@@ -26,7 +26,7 @@
       var id = near.id, busy = false;
       nearT = setInterval(function () {
         if (busy) return; busy = true;
-        N.ahead.stat(id).catch(function () { return null; }).then(function (s) {
+        N.ahead.stat(id, state.dur, state.cur).catch(function () { return null; }).then(function (s) {
           busy = false; if (!active || !near || near.id !== id) return;
           if (s) ['size', 'pos', 'ahead', 'cap'].forEach(function (k) { near[k] = s[k]; });
           if (!held) return;
@@ -382,7 +382,7 @@
   }
   function readyText() { // how much of a direct file is downloaded ahead
     var b = P.be && P.be.ready ? P.be.ready() : 0, s = b ? Math.max(0, P.be.buffered() - P.be.time()) : 0;
-    return N.t('quality') + (b ? '  \u00b7  ' + Math.round(b / 1048576) + ' MB ' + N.t('readyAhead') + ' (' + fmtDelta(s) + ')' : '');
+    return N.t('quality') + (b ? '  \u00b7  ' + fmtDelta(s) + ' ' + N.t('readyAhead') + ' (' + Math.round(b / 1048576) + ' MB)' : '');
   }
   // url (optional): a quality chosen on the title page, for this playback only
   P.start = function (post, items, index, resume, url) {
