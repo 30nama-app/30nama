@@ -1,0 +1,5 @@
+{
+  "id": "app.nama30.lg.service",
+  "description": "30nama helper",
+  "services": [{ "name": "app.nama30.lg.service", "description": "Requests and the trailer page for 30nama" }]
+}

@@ -1,0 +1,37 @@
+name: Something does not work
+description: The app does not install, open, play or behave as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Do not post passwords, email addresses, device IDs or network addresses.
+        Problems with a 30nama account or subscription are for 30nama itself. This project cannot see accounts.
+  - type: dropdown
+    id: device
+    attributes:
+      label: Device
+      options: [iPhone or iPad, Android phone or tablet, Android TV or Google TV, Samsung TV, LG TV]
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Model and system version
+      placeholder: LG C1, webOS 6
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      placeholder: 1.12.1
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+      description: Say what you pressed. Copy any message exactly.
+    validations:
+      required: true

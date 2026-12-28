@@ -1,0 +1,388 @@
+import SwiftUI
+
+struct DetailView: View {
+    @EnvironmentObject private var store: AppStore
+    @EnvironmentObject private var downloads: OfflineDownloads
+    let initial: Post
+    var autoPlay = false
+    @State private var detail: Post?
+    @State private var catalogue: PlaybackCatalogue?
+    @State private var season = "1"
+    @State private var watchlist = false
+    @State private var favorite = false
+    @State private var membershipLoaded = false
+    @State private var changing = false
+    @State private var fetching = true
+    @State private var error: String?
+    @State private var playbackError: String?
+    @State private var playback: PlaybackRequest?
+    @State private var showDownloads = false
+    @State private var showQualities = false
+    @State private var chosen: (index: Int, source: MediaSource)?
+    @State private var removing: [DownloadRecord] = []
+    @State private var refresh = UUID()
+    @State private var autoStarted = false
+    @State private var stills: [Int: EpisodeStill] = [:]
+    @State private var similar: [Post] = []
+    /// What the eye button just did, shown for a moment.
+    @State private var wording: String?
+    var post: Post { detail ?? initial }
+    var episodes: [Episode] { catalogue?.episodes ?? [] }
+    var seasons: [String] { Array(Set(episodes.map(\.season))).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
+    var resume: ProgressRecord? { store.resume(post.id) }
+    var resumeIndex: Int {
+        if let resume { return episodes.firstIndex { $0.matches(resume) } ?? 0 }
+        guard let done = store.readyForNext(post.id), let index = episodes.firstIndex(where: { $0.matches(done) }) else { return 0 }
+        return min(index + 1, episodes.count - 1)
+    }
+
+    private var scope: String { store.session?.scope ?? "guest" }
+    private var saved: [DownloadRecord] { downloads.saved(scope: scope, post: post) }
+    private func savedRecord(_ episode: Episode) -> DownloadRecord? {
+        downloads.saved(scope: scope, post: post, episode: episode, only: episodes.count == 1)
+    }
+    /// A download that can start before (or without) an answer from 30nama.
+    private var instantDownload: DownloadRecord? {
+        guard episodes.isEmpty else { return nil }
+        let records = saved
+        if !post.isSeries { return records.first }
+        if let resume, let match = records.first(where: { $0.localEpisode()?.matches(resume) == true }) { return match }
+        return fetching ? nil : records.first
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                ZStack(alignment: .bottomLeading) {
+                    Artwork(url: post.cover ?? post.poster, title: post.title.value(store.fa)).aspectRatio(16/9, contentMode: .fit)
+                    LinearGradient(colors: [.clear, Theme.background], startPoint: .center, endPoint: .bottom)
+                    Text(post.title.value(store.fa)).font(.largeTitle.bold()).padding()
+                }.overlay(alignment: .topTrailing) { TrailerButton(post: post) }
+                VStack(alignment: .leading, spacing: 15) {
+                    let other = post.title.value(!store.fa)
+                    if other != post.title.value(store.fa) && !other.isEmpty { Text(other).font(.title3).foregroundStyle(.secondary) }
+                    if !post.metadata.isEmpty { Text(post.metadata).font(.subheadline).foregroundStyle(.secondary) }
+                    if !post.genres.isEmpty { Text(post.genres.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary) }
+                    actions
+                    qualities
+                    if let hidden = store.hidden(post) {
+                        HStack {
+                            Label(hidden.note(store) + store.tr(". It is not suggested.", "؛ پیشنهاد نمی‌شود."), systemImage: "nosign").font(.subheadline).foregroundStyle(.secondary)
+                            Spacer()
+                            Button(store.tr("Show Again", "نمایش دوباره")) { store.show(post) }.font(.subheadline).buttonStyle(.borderless).frame(minHeight: 44)
+                        }
+                    }
+                    if !saved.isEmpty {
+                        HStack {
+                            Label(post.isSeries ? store.tr("\(saved.count) downloaded", "\(saved.count) قسمت دانلود شده")
+                                    : store.tr("Downloaded. Plays from this device.", "دانلود شده؛ از همین دستگاه پخش می‌شود."),
+                                  systemImage: "checkmark.circle.fill").font(.subheadline).foregroundStyle(.green)
+                            Spacer()
+                            Button(role: .destructive) { removing = saved } label: {
+                                Label(post.isSeries ? store.tr("Delete All", "حذف همه") : store.tr("Delete", "حذف"), systemImage: "trash")
+                                    .font(.subheadline).frame(minHeight: 44)
+                            }.buttonStyle(.borderless)
+                        }
+                    }
+                    if fetching { ProgressView().frame(maxWidth: .infinity) }
+                    if let error { RetryView(message: error) { refresh = UUID() } }
+                    if let playbackError { RetryView(message: playbackError) { refresh = UUID() } }
+                    if let resume { ProgressView(value: resume.fraction).tint(Theme.red) }
+                    Text(post.plot.value(store.fa)).font(.body)
+                    if !post.cast.isEmpty {
+                        Text(store.tr("Cast", "بازیگران")).font(.headline)
+                        Text(post.cast.joined(separator: " · ")).foregroundStyle(.secondary)
+                    }
+                    if post.isSeries && !episodes.isEmpty {
+                        Text(store.tr("Episodes", "قسمت‌ها")).font(.title2.bold())
+                        if seasons.count > 1 {
+                            Picker(store.tr("Season", "فصل"), selection: $season) {
+                                ForEach(seasons, id: \.self) { Text(store.tr("Season", "فصل") + " " + $0).tag($0) }
+                            }.pickerStyle(.menu)
+                        }
+                        ForEach(Array(episodes.enumerated()), id: \.offset) { index, episode in
+                            if episode.season == season {
+                                Button { Task { await play(index: index) } } label: {
+                                    HStack {
+                                        EpisodeLabel(episode: episode, still: stills[index], progress: resume.flatMap { episode.matches($0) ? $0.fraction : nil })
+                                        Spacer()
+                                        if savedRecord(episode) != nil {
+                                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
+                                                .accessibilityLabel(store.tr("Downloaded", "دانلود شده"))
+                                        }
+                                        Image(systemName: "chevron.forward")
+                                    }.frame(minHeight: 52).padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                                }.buttonStyle(.plain)
+                                    .contextMenu {
+                                        if let record = savedRecord(episode) {
+                                            Button(role: .destructive) { removing = [record] } label: {
+                                                Label(store.tr("Delete Download", "حذف دانلود"), systemImage: "trash")
+                                            }
+                                        }
+                                    }
+                            }
+                        }
+                    }
+                }.padding(.horizontal, 16)
+                PosterRail(title: store.tr("More Like This", "مشابه این عنوان"), posts: similar)
+            }.padding(.bottom, 24)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: "\(post.id)-\(detail == nil)-\(episodes.count)") { if detail != nil { stills = await EpisodeStills.load(post, episodes) } }
+        .task(id: "\(post.id)-\(detail == nil)-\(store.language)") {
+            guard detail != nil, similar.isEmpty else { return }
+            let posts = await Discover.shared.moreLike(post, store)
+            if !Task.isCancelled { similar = posts.count < 3 ? [] : posts }
+        }
+        .task(id: "\(refresh)-\(store.viewer)-\(store.language)") { await load() }
+        .sheet(isPresented: $showDownloads) {
+            DownloadPickerView(post: post, initialEpisode: episodes.indices.contains(resumeIndex) ? episodes[resumeIndex].id : "")
+        }
+        .sheet(isPresented: $showQualities, onDismiss: {
+            guard let choice = chosen else { return }
+            chosen = nil
+            Task { await play(index: choice.index, source: choice.source) }
+        }) {
+            QualityPickerView(episodes: episodes, index: resumeIndex) { chosen = ($0, $1); showQualities = false }.environmentObject(store)
+        }
+        .confirmationDialog(removing.count > 1 ? store.tr("Delete \(removing.count) downloads?", "\(removing.count) دانلود حذف شود؟")
+                                : store.tr("Delete this download?", "این دانلود حذف شود؟"),
+                            isPresented: Binding(get: { !removing.isEmpty }, set: { if !$0 { removing = [] } }), titleVisibility: .visible) {
+            Button(store.tr("Delete", "حذف"), role: .destructive) { downloads.remove(removing); removing = [] }
+        }
+        .fullScreenCover(item: $playback) { request in PlayerView(request: request, store: store) { playback = nil }.environmentObject(store) }
+    }
+    /// What this title is available in. Play itself is not changed: it always starts with the highest.
+    @ViewBuilder private var qualities: some View {
+        let sources = episodes.indices.contains(resumeIndex) ? episodes[resumeIndex].sources.filter { !$0.url.isFileURL } : []
+        if !sources.isEmpty {
+            let top = sources.map(\.height).max() ?? 0
+            Button { showQualities = true } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "4k.tv")
+                    Text(store.tr("Quality", "کیفیت") + (top > 0 ? store.tr(" · up to \(top)p", " · تا \(top)p") : ""))
+                    Image(systemName: "chevron.forward").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                }.font(.footnote.weight(.semibold)).padding(.horizontal, 14).frame(height: 32)
+                    .background(.white.opacity(0.12), in: Capsule()).contentShape(Rectangle().inset(by: -6))
+            }.buttonStyle(.plain)
+        }
+    }
+    /// One compact row: Play, then round icon buttons. On a narrow phone Play shows only its icon.
+    private var actions: some View {
+        ViewThatFits(in: .horizontal) { actionRow(wide: true); actionRow(wide: false) }
+    }
+    private func actionRow(wide: Bool) -> some View {
+        HStack(spacing: 7) {
+            Button { Task { await play() } } label: {
+                HStack(spacing: 6) { Image(systemName: "play.fill"); if wide { Text(resume != nil ? store.tr("Resume", "ادامه") : store.tr("Play", "پخش")) } }
+                    .accessibilityElement(children: .ignore).accessibilityLabel(resume != nil ? store.tr("Resume", "ادامه") : store.tr("Play", "پخش"))
+                    .font(.subheadline.weight(.semibold)).lineLimit(1).padding(.horizontal, 16).frame(height: 36)
+                    .foregroundStyle(.white).background(Theme.red, in: Capsule())
+            }.buttonStyle(.plain).fixedSize()
+                .disabled(waitingToPlay).opacity(waitingToPlay ? 0.5 : 1)
+            Button { Task { await toggle("watchlist") } } label: { ActionIcon(name: watchlist ? "bookmark.fill" : "bookmark", on: watchlist) }
+                .disabled(changing || store.signedIn && !membershipLoaded)
+                .accessibilityLabel(store.tr("Watchlist", "لیست تماشا"))
+            Button { Task { await toggle("favorite") } } label: { ActionIcon(name: favorite ? "heart.fill" : "heart", on: favorite) }
+                .disabled(changing || store.signedIn && !membershipLoaded)
+                .accessibilityLabel(store.tr("Favorites", "علاقه‌مندی‌ها"))
+            if store.signedIn || post.freeDownload {
+                Button { showDownloads = true } label: { ActionIcon(name: "arrow.down.to.line", on: false) }
+                    .accessibilityLabel(store.tr("Download", "دانلود"))
+            }
+            let liked = (store.taste.marks[post.id]?.rating ?? 0) > 0
+            Button { store.rate(post, liked ? 0 : 1) } label: { ActionIcon(name: liked ? "hand.thumbsup.fill" : "hand.thumbsup", on: liked) }
+                .accessibilityLabel(liked ? store.tr("Remove Like", "حذف پسند") : store.tr("I Like This", "دوستش دارم"))
+            Button {
+                store.setWatched(post, !store.isWatched(post.id))
+                withAnimation { wording = store.isWatched(post.id) ? store.tr("Watched", "دیده شده") : store.tr("Not watched", "دیده نشده") }
+            } label: { ActionIcon(name: store.isWatched(post.id) ? "eye.fill" : "eye", on: store.isWatched(post.id)) }
+                .accessibilityLabel(store.isWatched(post.id) ? store.tr("Watched", "دیده شده") : store.tr("Mark as Watched", "علامت‌گذاری به عنوان دیده شده"))
+            .overlay(alignment: .top) {
+                if let wording {
+                    Text(wording).font(.caption2.bold()).foregroundStyle(.white).fixedSize()
+                        .padding(.horizontal, 8).padding(.vertical, 5).background(Theme.card, in: Capsule())
+                        .offset(y: -30).transition(.opacity).allowsHitTesting(false)
+                }
+            }
+            .task(id: wording) {
+                guard wording != nil, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
+                withAnimation { wording = nil }
+            }
+            Menu { HideButtons(post: post) } label: { ActionIcon(name: "nosign", on: store.hidden(post) != nil) }
+                .accessibilityLabel(store.tr("Don't Show", "نشان نده"))
+            Spacer(minLength: 0)
+        }.buttonStyle(.plain)
+    }
+    private var waitingToPlay: Bool { fetching && store.signedIn && instantDownload == nil }
+    private func load() async {
+        fetching = true; error = nil; playbackError = nil; membershipLoaded = false
+        defer { fetching = false }
+        async let metadata = try? store.request("single", ["post_id": initial.id], ttl: 600)
+        async let membership = store.membership(initial.id)
+        async let early = store.signedIn ? try? store.playback(initial) : nil
+        if let value = await metadata, let post = Post(value) { detail = post }
+        let list = await membership
+        if let list {
+            watchlist = list.watchlist
+            favorite = list.favorite
+            membershipLoaded = true
+        }
+        if Task.isCancelled { return }
+        if let result = await early, !result.episodes.isEmpty { catalogue = result }
+        else if store.signedIn || post.freeStream || post.freeDownload {
+            do { catalogue = try await store.playback(post) }
+            catch { playbackError = error.localizedDescription }
+        }
+        if let result = catalogue, result.episodes.indices.contains(resumeIndex) { season = result.episodes[resumeIndex].season }
+        if detail == nil { error = store.tr("Some title details are unavailable.", "برخی جزئیات در دسترس نیست.") }
+        if autoPlay && !autoStarted {
+            autoStarted = true
+            await play()
+        }
+    }
+    private func play(index: Int? = nil, source: MediaSource? = nil) async {
+        // A saved copy starts at once, without asking 30nama for stream links.
+        if let record = instantDownload, index == nil {
+            playbackError = nil
+            playback = downloads.playback(record, store: store)
+            return
+        }
+        let wanted = index ?? resumeIndex
+        if let catalogue, episodes.indices.contains(wanted),
+           (source == nil && savedRecord(episodes[wanted]) != nil) || (catalogue.fresh && !catalogue.partial) {
+            playbackError = nil
+            let position = resume.flatMap { episodes[wanted].matches($0) ? $0.time : nil } ?? 0
+            playback = PlaybackRequest(post: post, catalogue: catalogue, index: wanted, position: position, source: source)
+            return
+        }
+        if !store.signedIn && !post.freeStream && !post.freeDownload { store.loginPresented = true; return }
+        let oldEpisode = index.flatMap { episodes.indices.contains($0) ? episodes[$0] : nil }
+        fetching = true; playbackError = nil
+        defer { fetching = false }
+        do {
+            let result = try await store.playback(post)
+            catalogue = result
+            guard !result.episodes.isEmpty else { throw ProviderError.unavailable }
+            let chosen = oldEpisode.flatMap { old in result.episodes.firstIndex { $0.sameEpisode(as: old) } } ??
+                resume.flatMap { value in result.episodes.firstIndex { $0.matches(value) } } ?? 0
+            let position = resume.flatMap { result.episodes[chosen].matches($0) ? $0.time : nil } ?? 0
+            playback = PlaybackRequest(post: post, catalogue: result, index: chosen, position: position, source: source)
+        } catch { playbackError = error.localizedDescription }
+    }
+    private func toggle(_ group: String) async {
+        guard store.signedIn else { store.loginPresented = true; return }
+        changing = true
+        defer { changing = false }
+        do {
+            try await store.setListed(post, group: group, on: group == "watchlist" ? !watchlist : !favorite)
+            if group == "watchlist" { watchlist.toggle() } else { favorite.toggle() }
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+/// The qualities of a movie or an episode. Choosing one plays it, for this time only.
+private struct QualityPickerView: View {
+    @EnvironmentObject private var store: AppStore
+    @Environment(\.dismiss) private var dismiss
+    let episodes: [Episode]
+    @State var index: Int
+    let onPick: (Int, MediaSource) -> Void
+    @State private var sources: [MediaSource] = []
+    @State private var loading = true
+
+    var body: some View {
+        let best = MediaSource.preferred(sources, mix: AudioMix(rawValue: UserDefaults.standard.string(forKey: "preferred-audio-mix") ?? ""))
+        NavigationStack {
+            List {
+                if episodes.count > 1 {
+                    Picker(store.tr("Episode", "قسمت"), selection: $index) {
+                        ForEach(Array(episodes.enumerated()), id: \.offset) { Text($1.episodeLabel + " " + $1.title.value(store.fa)).tag($0) }
+                    }
+                }
+                Section {
+                    if loading { HStack { Spacer(); ProgressView(); Spacer() } }
+                    else if sources.isEmpty { EmptyViewMessage(text: store.tr("No compatible source is available for this title.", "منبع سازگار برای این عنوان وجود ندارد.")) }
+                    ForEach(sources) { source in
+                        Button { onPick(index, source) } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    if source.id == best?.id { Text(store.tr("Highest", "بالاترین")).font(.caption.bold()).foregroundStyle(Theme.red) }
+                                    Text(source.label).foregroundStyle(.primary)
+                                }
+                                Spacer()
+                                Image(systemName: "play.fill").foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } footer: {
+                    Text(store.tr("Play always starts with the highest. A quality chosen here is used this time only.",
+                                  "دکمهٔ پخش همیشه با بالاترین کیفیت شروع می‌کند. کیفیتی که اینجا انتخاب کنید فقط برای همین بار است."))
+                }
+            }
+            .navigationTitle(store.tr("Quality", "کیفیت"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(store.tr("Close", "بستن")) { dismiss() } } }
+            .task(id: index) {
+                loading = true; sources = []
+                let found = NativeCompatibility.ranked(await ManifestInspector.inspect(episodes[index].sources.filter { !$0.url.isFileURL }))
+                guard !Task.isCancelled else { return }
+                sources = found.filter(\.supported); loading = false
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+struct ActionIcon: View {
+    let name: String
+    let on: Bool
+    @Environment(\.isEnabled) private var enabled
+    var body: some View {
+        Image(systemName: name).font(.system(size: 15, weight: .semibold))
+            .foregroundStyle(on ? Theme.red : .white)
+            .frame(width: 36, height: 36).background(.white.opacity(0.12), in: Circle())
+            .opacity(enabled ? 1 : 0.5)
+            .contentShape(Rectangle().inset(by: -4))
+    }
+}
+
+/// Shared by the title page and the long-press menu on posters.
+struct RateButtons: View {
+    @EnvironmentObject private var store: AppStore
+    let post: Post
+    var body: some View {
+        let rating = store.taste.marks[post.id]?.rating ?? 0
+        Button { store.rate(post, rating > 0 ? 0 : 1) } label: {
+            Label(rating > 0 ? store.tr("Remove Like", "حذف پسند") : store.tr("I Like This", "دوستش دارم"), systemImage: rating > 0 ? "arrow.uturn.backward" : "hand.thumbsup")
+        }
+    }
+}
+
+/// "Don't Show": this title or one of its genres. The same menu brings them back.
+struct HideButtons: View {
+    @EnvironmentObject private var store: AppStore
+    let post: Post
+    private var genres: [(slug: String, name: String)] {
+        let slugs = post.genreSlugs ?? []
+        return slugs.enumerated().map { ($1, slugs.count == post.genres.count ? post.genres[$0] : $1) }
+    }
+    var body: some View {
+        let hidden = (store.taste.marks[post.id]?.rating ?? 0) < 0
+        Button { store.rate(post, hidden ? 0 : -1) } label: {
+            Label(hidden ? store.tr("Show This Title Again", "این عنوان را دوباره نشان بده") : store.tr("Don't Show This Title", "این عنوان را نشان نده"),
+                  systemImage: hidden ? "arrow.uturn.backward" : "nosign")
+        }
+        if !genres.isEmpty {
+            Menu {
+                ForEach(genres, id: \.slug) { genre in
+                    let hidden = store.genreHidden(genre.slug)
+                    Button { store.hideGenre(genre.slug, genre.name, !hidden) } label: {
+                        Label(hidden ? store.tr("Show \(genre.name) Again", "\(genre.name) دوباره نشان داده شود") : store.tr("Hide All \(genre.name)", "همهٔ \(genre.name) را پنهان کن"),
+                              systemImage: hidden ? "arrow.uturn.backward" : "nosign")
+                    }
+                }
+            } label: { Label(store.tr("Don't Show a Genre", "یک ژانر را نشان نده"), systemImage: "square.grid.2x2") }
+        }
+    }
+}

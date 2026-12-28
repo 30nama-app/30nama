@@ -1,0 +1,38 @@
+# Personal: devices, signing identity, notes. Never commit.
+private/
+ios-app/Local.xcconfig
+*.p12
+*.pwd
+*.pem
+*.cer
+*.key
+*.mobileprovision
+.env
+.env.*
+tizen-app/js/tmdb-token.js
+tizen-app/js/dev-session.js
+
+# Built files. Signed builds contain device IDs, so releases are attached on GitHub instead.
+dist/
+release/
+build/
+*.ipa
+*.wgt
+*.ipk
+*.apk
+*.aab
+*.jks
+*.keystore
+ios-app/Vendor/
+
+# Local clutter
+node_modules/
+.gradle/
+.kotlin/
+local.properties
+test-results/
+xcuserdata/
+*.xcuserstate
+__pycache__/
+.DS_Store
+.claude/

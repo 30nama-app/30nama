@@ -1,0 +1,7 @@
+{
+  "name": "app.nama30.lg.service",
+  "version": "1.0.0",
+  "description": "Requests and the trailer page for 30nama on LG TVs",
+  "main": "service.js",
+  "license": "MIT"
+}

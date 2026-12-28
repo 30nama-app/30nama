@@ -1,0 +1,35 @@
+{
+  "name": "30nama-private-tv",
+  "version": "1.12.1",
+  "description": "Unofficial 30nama client for Samsung TV (TizenBrew app module) and Android TV.",
+  "packageType": "app",
+  "appName": "30nama",
+  "appPath": "tizen-app/index.html",
+  "keys": [
+    "MediaPlayPause",
+    "MediaPlay",
+    "MediaPause",
+    "MediaStop",
+    "MediaFastForward",
+    "MediaRewind",
+    "ColorF0Red",
+    "ColorF1Green"
+  ],
+  "keywords": [
+    "tizenbrew",
+    "tizen",
+    "samsung",
+    "tv",
+    "30nama"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/30nama-app/30nama.git"
+  },
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "test": "node tests/profiles.cjs && node tests/tv-ui.cjs",
+    "package": "bash package.sh"
+  }
+}

@@ -1,0 +1,535 @@
+package app.nama30.android.player
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import app.nama30.android.core.AppStore
+import app.nama30.android.core.Post
+import app.nama30.android.core.Prefs
+import app.nama30.android.core.ProviderError
+import app.nama30.android.core.attempt
+import app.nama30.android.downloads.Downloads
+import app.nama30.media.AudioGuard
+import app.nama30.media.Device
+import app.nama30.media.EngineKind
+import app.nama30.media.ExoEngine
+import app.nama30.media.MediaEngine
+import app.nama30.media.MediaTrack
+import app.nama30.media.UnplayableTracks
+import app.nama30.media.VlcEngine
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import kotlin.math.abs
+import kotlin.math.max
+
+/** `source` is a quality chosen on the title page, for this playback only. */
+class PlaybackRequest(val post: Post, val catalogue: PlaybackCatalogue, val index: Int, val position: Double, val offline: Boolean = false, val source: MediaSource? = null)
+
+/** Everything the player does: which source, which engine, what to try next, subtitles and watch reports. */
+class PlayerModel(private val context: Context, request: PlaybackRequest, private val store: AppStore) {
+    val post = request.post
+    val offline = request.offline
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var exo: ExoEngine? = null
+    private var vlc: VlcEngine? = null
+    var kind by mutableStateOf(EngineKind.EXO)
+        private set
+    val engine: MediaEngine
+        get() = if (kind == EngineKind.EXO) exo ?: ExoEngine(context).also { exo = it } else vlc ?: VlcEngine(context).also { vlc = it }
+    var episodes by mutableStateOf(request.catalogue.episodes)
+        private set
+    var index by mutableIntStateOf(request.index)
+        private set
+    var sources by mutableStateOf(emptyList<MediaSource>())
+        private set
+    var selected by mutableStateOf<MediaSource?>(null)
+        private set
+    var elapsed by mutableDoubleStateOf(0.0)
+        private set
+    var duration by mutableDoubleStateOf(0.0)
+        private set
+    var actualHeight by mutableIntStateOf(0)
+        private set
+    var actualWidth = 0
+        private set
+    var loading by mutableStateOf(true)
+        private set
+    var waiting by mutableStateOf(false)
+        private set
+    var paused by mutableStateOf(false)
+        private set
+    var problem by mutableStateOf<String?>(null)
+        private set
+    var subtitleText by mutableStateOf("")
+        private set
+    var subtitleError by mutableStateOf<String?>(null)
+        private set
+    var importedSubtitleName by mutableStateOf<String?>(null)
+        private set
+    var speed by mutableFloatStateOf(1f)
+        private set
+    var subtitle by mutableStateOf(Prefs.subtitleLanguage)
+        private set
+    var offset by mutableFloatStateOf(0f)
+        private set
+    var audioTracks by mutableStateOf(emptyList<MediaTrack>())
+        private set
+    var embeddedTracks by mutableStateOf(emptyList<MediaTrack>())
+        private set
+    var activeAudio by mutableStateOf("")
+        private set
+    var partial by mutableStateOf(request.catalogue.partial)
+        private set
+    private var track = SubtitleTrack()
+    private var importedTrack: SubtitleTrack? = null
+    private val skippedSegments = mutableSetOf<Double>()
+    private var loadTask: Job? = null
+    private var subtitleTask: Job? = null
+    private var ticker: Job? = null
+    private var checkTask: Job? = null
+    private var choicesTask: Job? = null
+    private var lastReport = 0L
+    private var generation = 0
+    private var ended = false
+    private val initialPosition = request.position
+    private var pendingPosition = 0.0
+    private var wantPlaying = true
+    private var closed = false
+    private val attempted = mutableSetOf<String>()
+    private var automaticSource = true
+    private var wanted = request.source
+    private var fetched = request.catalogue.fetched
+    private var autoRefreshed = false
+    /** Direct files whose embedded episode was already checked, by source. */
+    private val verified = mutableMapOf<String, MediaSource>()
+    private val brokenDownloads = mutableSetOf<String>()
+    private var opened = 0L
+    private var resumeAfterInterruption = false
+    private var suspended = false
+    private var ticks = 0
+    private val hdr = Device.hdr(context)
+    private val guard = AudioGuard(context, onPause = { later -> resumeAfterInterruption = later && wantPlaying; setPlaying(false) },
+        onResume = { if (resumeAfterInterruption) { resumeAfterInterruption = false; setPlaying(true) } })
+    private fun now() = System.currentTimeMillis()
+
+    val episode get() = episodes[index]
+    val playingDownload get() = selected?.local == true
+    /** The copy saved on this device, which is always played before any stream. */
+    private val savedSource get() = if (episode.id in brokenDownloads) null
+        else Downloads.saved(store.scope, post, episode, only = episodes.size == 1)?.localSource
+    val highest: MediaSource?
+        get() {
+            val best = MediaSource.preferred(sources, AudioMix.entries.firstOrNull { it.key == Prefs.audioMix }) ?: return null
+            return sources.firstOrNull { it.id == selected?.id && it.supported && it.sameRendition(best) } ?: best
+        }
+    val availableSubtitles get() = episode.subtitles(selected)
+    val availableMixes: List<MediaSource>
+        get() = selected?.let { current -> sources.filter { it.supported && it.mix != null && it.sameRendition(current) }.distinctBy { it.mix } }.orEmpty()
+    private val baseOffsetKey get() = "subtitle-offset:${post.id}:${episode.id}"
+    private val offsetKey get() = selected?.takeIf { it.direct }?.let { baseOffsetKey + ":file:" + it.downloadID.ifEmpty { it.name } } ?: baseOffsetKey
+    val skip: Pair<String, Double>?
+        get() = when {
+            elapsed >= episode.introStart && elapsed < episode.introEnd - 1 -> store.tr("Skip Intro", "رد کردن مقدمه") to episode.introEnd
+            elapsed >= episode.recapStart && elapsed < episode.recapEnd - 1 -> store.tr("Skip Recap", "رد کردن خلاصه") to episode.recapEnd
+            else -> null
+        }
+
+    fun begin() {
+        if (ticker != null || closed) return
+        start(index, initialPosition, refresh = false)
+        ticker = scope.launch { while (true) { delay(250); tick() } }
+    }
+    fun setPlaying(value: Boolean) {
+        if (closed || wantPlaying == value) return
+        wantPlaying = value
+        paused = !value
+        if (loading || problem != null) return
+        if (value) { guard.take(); engine.play(speed) } else { engine.pause(); report(final = true) }
+    }
+    /** VLC loses its picture in the background, so it opens the source again on return. */
+    fun enteredBackground() {
+        report(final = true)
+        setPlaying(false)
+        if (kind == EngineKind.VLC && !loading && problem == null) {
+            pendingPosition = engine.time
+            loading = true
+            suspended = true
+            engine.stop()
+        }
+    }
+    fun enteredForeground() {
+        val source = selected
+        if (!suspended || closed || source == null) return
+        suspended = false
+        reopen(source, pendingPosition, kind)
+    }
+
+    fun start(next: Int, position: Double = 0.0, refresh: Boolean = true) {
+        if (next !in episodes.indices || closed) return
+        if (!loading) report(final = true)
+        listOf(loadTask, subtitleTask, checkTask, choicesTask).forEach { it?.cancel() }
+        choicesTask = null
+        val current = ++generation
+        engine.stop()
+        index = next
+        selected = null
+        sources = emptyList()
+        attempted.clear()
+        automaticSource = true
+        autoRefreshed = false
+        suspended = false
+        problem = null
+        loading = true
+        elapsed = position
+        pendingPosition = position
+        duration = 0.0
+        ended = false
+        wantPlaying = true
+        paused = false
+        track = SubtitleTrack()
+        subtitleText = ""
+        importedTrack = null
+        importedSubtitleName = null
+        skippedSegments.clear()
+        if (subtitle == "imported") subtitle = Prefs.subtitleLanguage
+        offset = Prefs.offset(baseOffsetKey) ?: 0f
+        val wanted = wanted
+        this.wanted = null
+        loadTask = scope.launch {
+            if (wanted == null) savedSource?.let { saved ->
+                sources = listOf(saved)
+                open(saved, position, current)
+                return@launch
+            }
+            if (refresh && !offline && (partial || now() - fetched >= 300_000)) {
+                val requested = episode
+                val fresh = attempt { store.playback(post) }
+                val match = fresh?.episodes?.indexOfFirst { it.sameEpisode(requested) } ?: -1
+                if (generation == current && fresh != null && match >= 0) adopt(fresh, match)
+            }
+            if (generation != current || closed) return@launch
+            val choices = Manifests.inspect(episode.sources, hdr)
+            if (generation != current) return@launch
+            sources = choices
+            val chosen = wanted?.let { choices.firstOrNull { source -> source.supported && source.id == it.id } ?: choices.firstOrNull { source -> source.supported && source.sameKind(it) } }
+            automaticSource = chosen == null
+            val best = chosen ?: highest
+            if (best == null) {
+                problem = store.tr("30nama returned no compatible playback sources for this episode.", "منبع سازگار برای پخش این قسمت موجود نیست.")
+                loading = false
+            } else open(best, position, current)
+        }
+    }
+    private fun adopt(fresh: PlaybackCatalogue, at: Int) {
+        episodes = fresh.episodes
+        index = at
+        partial = fresh.partial
+        fetched = fresh.fetched
+    }
+    /** A downloaded title plays without contacting 30nama. Its stream choices load only when Quality is opened. */
+    fun loadStreamChoices() {
+        val saved = selected
+        if (closed || offline || !playingDownload || choicesTask != null || saved == null) return
+        val id = episode.id
+        choicesTask = scope.launch {
+            val choices = Manifests.inspect(episode.sources.filter { !it.local }, hdr)
+            if (!closed && episode.id == id) sources = listOf(saved) + choices
+        }
+    }
+    private fun key(source: MediaSource, kind: EngineKind) = source.id + "|" + kind.name
+    private fun preferred(source: MediaSource) = source.engine(Prefs.engine)
+
+    private suspend fun open(source: MediaSource, position: Double, current: Int, forced: EngineKind? = null) {
+        if (closed || generation != current) return
+        val kind = forced ?: preferred(source)
+        attempted += key(source, kind)
+        val priorAudio = audioTracks.firstOrNull { it.id == activeAudio }?.name
+        val priorSubtitle = embeddedTracks.firstOrNull { "embedded:" + it.id == subtitle }?.name
+        checkTask?.cancel()
+        if (kind != this.kind) { engine.stop(); this.kind = kind }
+        guard.take()
+        val engine = engine
+        selected = source
+        offset = Prefs.offset(offsetKey) ?: Prefs.offset(baseOffsetKey) ?: 0f
+        loading = true
+        waiting = false
+        pendingPosition = position
+        problem = null
+        try {
+            // Check the file's embedded episode while it opens, so the check never delays playback.
+            if (source.id !in verified && source.direct && !source.local) {
+                val item = episode
+                val all = episodes
+                checkTask = scope.launch { checked(source, EpisodeFiles.resolve(source, item, all), position, current) }
+            }
+            engine.load((verified[source.id] ?: source).request, position)
+            if (generation != current || closed) return
+            audioTracks = engine.audio
+            embeddedTracks = engine.subtitles
+            audioTracks.firstOrNull { it.name == priorAudio }?.let { engine.selectAudio(it.id) }
+            activeAudio = engine.selectedAudio
+            embeddedTracks.firstOrNull { it.name == priorSubtitle }?.let { subtitle = "embedded:" + it.id }
+            loading = false
+            opened = now()
+            lastReport = now()
+            if (wantPlaying) engine.play(speed) else engine.pause()
+            paused = !wantPlaying
+            chooseSubtitle(subtitle)
+        } catch (error: CancellationException) { throw error } catch (error: Exception) {
+            if (generation != current || closed) return
+            val silent = error is UnplayableTracks && error.audio
+            val stereo = if (silent && source.mix != AudioMix.STEREO) sources.firstOrNull {
+                it.supported && it.sameRendition(source) && it.mix == AudioMix.STEREO && key(it, preferred(it)) !in attempted
+            } else null
+            if (stereo != null) open(stereo, position, current)
+            else recover(source, position, current, if (silent) store.tr("This source has no playable audio.", "صدای این منبع قابل پخش نیست.")
+                else store.tr("The selected source could not play.", "پخش این منبع ممکن نیست."))
+        }
+    }
+    private fun checked(source: MediaSource, result: MediaSource?, position: Double, current: Int) {
+        if (generation != current || closed || selected?.id != source.id) return
+        if (result?.url == source.url) { verified[source.id] = result; return }
+        // 30nama linked a different episode under this name.
+        loadTask?.cancel()
+        val next = ++generation
+        engine.stop()
+        loading = true
+        waiting = false
+        if (result != null) {
+            verified[source.id] = result
+            loadTask = scope.launch { open(source, position, next) }
+        } else {
+            EngineKind.entries.forEach { attempted += key(source, it) }
+            pendingPosition = position
+            loadTask = scope.launch { recover(source, position, next, store.tr("This source contains a different episode.", "این منبع قسمت دیگری است.")) }
+        }
+    }
+    private suspend fun recover(source: MediaSource, position: Double, current: Int, message: String) {
+        if (generation != current || closed) return
+        val other = if (kind == EngineKind.EXO) EngineKind.VLC else EngineKind.EXO
+        if (key(source, other) !in attempted) return open(source, position, current, other)
+        if (source.local && !offline) {
+            // The saved copy is unreadable, so fall back to streaming this episode.
+            brokenDownloads += episode.id
+            return start(index, position)
+        }
+        // Try others of the same or a higher resolution. A slow connection must never quietly reduce quality.
+        if (automaticSource && attempted.size < 6) sources.firstOrNull { it.supported && it.height >= source.height && key(it, preferred(it)) !in attempted }?.let {
+            return open(it, position, current)
+        }
+        // Stream links expire. Ask for new ones once before showing an error.
+        if (!offline && !autoRefreshed && now() - fetched > 60_000) {
+            autoRefreshed = true
+            pendingPosition = position
+            loading = true
+            return retry()
+        }
+        loading = false
+        waiting = false
+        problem = message + " " + store.tr("Retry or select a different quality.", "دوباره تلاش کنید یا کیفیت دیگری انتخاب کنید.")
+    }
+    private fun reopen(source: MediaSource, position: Double, forced: EngineKind? = null) {
+        loadTask?.cancel()
+        val current = ++generation
+        attempted.clear()
+        loadTask = scope.launch { open(source, position, current, forced) }
+    }
+    fun select(source: MediaSource) {
+        if (closed || !source.supported || source.id == selected?.id && problem == null) return
+        val position = if (loading || problem != null) pendingPosition else engine.time
+        if (!loading && problem == null) report(final = true)
+        automaticSource = false
+        reopen(source, position)
+    }
+    fun switchEngine(wanted: EngineKind) {
+        val source = selected ?: return
+        if (wanted == kind) return
+        automaticSource = false
+        reopen(source, if (problem == null && !loading) engine.time else pendingPosition, wanted)
+    }
+    fun retry() {
+        if (closed) return
+        val previous = selected
+        val position = if (problem == null && !loading) elapsed else pendingPosition
+        val old = episode
+        loadTask?.cancel()
+        attempted.clear()
+        val current = ++generation
+        loading = true
+        waiting = false
+        problem = null
+        if (offline || previous?.local == true) {
+            val source = previous ?: highest
+            if (source != null) loadTask = scope.launch { open(source, position, current) }
+            else { loading = false; problem = store.tr("The downloaded file is unavailable.", "فایل دانلود شده در دسترس نیست.") }
+            return
+        }
+        loadTask = scope.launch {
+            try {
+                val fresh = store.playback(post)
+                if (generation != current || closed) return@launch
+                val at = fresh.episodes.indexOfFirst { it.sameEpisode(old) }
+                if (at < 0) {
+                    loading = false
+                    problem = store.tr("30nama no longer returned this episode. Choose an episode again.", "این قسمت دیگر در پاسخ موجود نیست. قسمت دیگری انتخاب کنید.")
+                    return@launch
+                }
+                adopt(fresh, at)
+                verified.clear()
+                val inspected = Manifests.inspect(episode.sources, hdr)
+                if (generation != current || closed) return@launch
+                sources = inspected
+                val match = if (automaticSource || previous == null) null else inspected.firstOrNull { it.supported && it.sameKind(previous) }
+                val source = match ?: highest
+                if (source == null) {
+                    loading = false
+                    problem = store.tr("30nama returned sources that neither player can open.", "منابع موجود با پخش‌کننده‌ها سازگار نیستند.")
+                } else open(source, position, current)
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                if (generation != current || closed) return@launch
+                problem = (error as? ProviderError)?.message ?: store.tr("Could not contact 30nama to refresh these sources.", "دسترسی به ۳۰نما برای به‌روزرسانی منابع ممکن نیست.")
+                loading = false
+            }
+        }
+    }
+    fun selectAudio(id: String) {
+        engine.selectAudio(id)
+        activeAudio = id
+    }
+
+    // Subtitles
+
+    fun chooseSubtitle(id: String) {
+        subtitleTask?.cancel()
+        subtitle = id
+        track = SubtitleTrack()
+        subtitleText = ""
+        subtitleError = null
+        if (id.startsWith("embedded:")) return engine.selectSubtitle(id.removePrefix("embedded:"))
+        engine.selectSubtitle("")
+        if (id == "imported") { track = importedTrack ?: SubtitleTrack(); return }
+        if (id in setOf("off", "fa", "en")) Prefs.subtitleLanguage = id
+        val url = availableSubtitles[id] ?: return
+        subtitleTask = scope.launch {
+            val cues = attempt {
+                val data = if (url.startsWith("file:")) withContext(Dispatchers.IO) { File(Uri.parse(url).path!!).readBytes() } else Manifests.bytes(url, 4_194_304)
+                withContext(Dispatchers.Default) { SubtitleCue.text(data)?.let(SubtitleCue::parse) }
+            }
+            if (cues == null) subtitleError = store.tr("Subtitle unavailable", "زیرنویس در دسترس نیست")
+            else {
+                track = SubtitleTrack(cues)
+                if (track.isEmpty) subtitleError = store.tr("No subtitle cues found", "زیرنویس خالی است")
+            }
+        }
+    }
+    fun importSubtitle(uri: Uri) {
+        scope.launch {
+            val parsed = attempt {
+                withContext(Dispatchers.IO) {
+                    val data = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        while (buffer.size() <= 4_194_304) { val count = input.read(chunk); if (count < 0) break; buffer.write(chunk, 0, count) }
+                        buffer.toByteArray()
+                    }
+                    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { if (it.moveToFirst()) it.getString(0) else null }
+                    if (data == null || data.size > 4_194_304) null else SubtitleCue.text(data)?.let { SubtitleTrack(SubtitleCue.parse(it)) to (name ?: "Subtitle") }
+                }
+            }
+            if (parsed == null || parsed.first.isEmpty) subtitleError = store.tr("Could not read this subtitle file.", "خواندن فایل زیرنویس ممکن نیست.")
+            else {
+                importedTrack = parsed.first
+                importedSubtitleName = parsed.second
+                chooseSubtitle("imported")
+            }
+        }
+    }
+    fun changeOffset(value: Float) {
+        offset = value
+        Prefs.setOffset(offsetKey, value)
+    }
+
+    // Controls
+
+    fun toggle() {
+        if (loading) return
+        if (ended) start(index) else setPlaying(!wantPlaying)
+    }
+    fun changeSpeed(value: Float) {
+        speed = value
+        if (wantPlaying && !loading && problem == null) engine.play(value)
+    }
+    fun seek(to: Double) {
+        if (loading || problem != null) return
+        val value = max(0.0, if (duration > 0) to.coerceAtMost(duration) else to)
+        if (ended) return start(index, value)
+        elapsed = value
+        engine.seek(value)
+        report(final = true, at = value)
+    }
+    private fun tick() {
+        if (closed || loading || problem != null) return
+        val engine = engine
+        val current = selected
+        if (engine.failure) {
+            pendingPosition = elapsed
+            loading = true
+            if (current == null) return
+            if (now() - opened > 10_000) reopen(current, pendingPosition, kind) // It was playing, so the connection dropped.
+            else { val at = generation; loadTask = scope.launch { recover(current, pendingPosition, at, store.tr("Playback stopped.", "پخش متوقف شد.")) } }
+            return
+        }
+        // Publish only real changes, so the page is not redrawn four times a second.
+        val time = engine.time
+        if (abs(elapsed - time) >= 0.05) elapsed = time
+        duration = engine.duration
+        actualHeight = engine.height
+        actualWidth = engine.width
+        waiting = !paused && engine.buffering
+        if (++ticks % 8 == 0) {
+            if (audioTracks != engine.audio) audioTracks = engine.audio
+            activeAudio = engine.selectedAudio
+            if (embeddedTracks != engine.subtitles) embeddedTracks = engine.subtitles
+        }
+        subtitleText = track.textAt(elapsed - offset)
+        if (Prefs.autoSkip && engine.playing) skip?.let { if (skippedSegments.add(it.second)) seek(it.second) }
+        if (now() - lastReport >= 10_000 && !paused) report(final = false)
+        if (!ended && (engine.ended || duration > 0 && elapsed >= duration - 0.5)) {
+            ended = true
+            report(final = true)
+            if (Prefs.autoplay && index + 1 < episodes.size) start(index + 1)
+            else { paused = true; wantPlaying = false; engine.pause() }
+        }
+    }
+    fun report(final: Boolean, at: Double? = null) {
+        if (loading || problem != null || engine.duration <= 0) return
+        lastReport = now()
+        // A series counts as watched after its last episode; a download or a partial list cannot tell which one that is.
+        val last = !post.isSeries || !offline && !partial && index == episodes.size - 1
+        store.report(post, episode, at ?: engine.time, engine.duration, final, offline, last)
+    }
+    fun close() {
+        if (closed) return
+        report(final = true)
+        closed = true
+        generation++
+        scope.cancel()
+        guard.leave()
+        exo?.release()
+        vlc?.release()
+    }
+}

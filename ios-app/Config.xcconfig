@@ -1,0 +1,5 @@
+// Shared defaults. Personal signing values belong in Local.xcconfig, which git ignores.
+NAMA_BUNDLE_ID = app.nama30.ios
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"
+PRODUCT_BUNDLE_IDENTIFIER = $(NAMA_BUNDLE_ID)

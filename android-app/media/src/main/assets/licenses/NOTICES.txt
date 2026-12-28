@@ -1,0 +1,11 @@
+30nama for Android is made with these free programs.
+
+30nama apps (MIT, see 30nama-MIT.txt and 30nama-apps-MIT.txt)
+VLC for Android, libVLC, by VideoLAN (LGPL 2.1, see LGPL-2.1.txt)
+  Unchanged copy of org.videolan.android:libvlc-all. Source: https://code.videolan.org/videolan/vlc-android
+AndroidX, Media3 and Jetpack Compose, by The Android Open Source Project (Apache 2.0, see Apache-2.0.txt)
+Kotlin, kotlinx.coroutines and kotlinx.serialization, by JetBrains (Apache 2.0)
+OkHttp and Okio, by Square (Apache 2.0)
+Coil, by Coil Contributors (Apache 2.0)
+ZXing, by ZXing authors (Apache 2.0)
+Material Symbols, by Google (Apache 2.0)

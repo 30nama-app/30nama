@@ -1,0 +1,13 @@
+<resources>
+    <string name="app_name" translatable="false">30nama</string>
+    <string name="no_webview">This TV has no Android System WebView, which 30nama needs. Install or turn it on, then open 30nama again.</string>
+    <color name="brand_background">#000000</color>
+    <color name="page">#07080B</color>
+    <style name="Theme.Nama" parent="android:Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@color/page</item>
+    </style>
+    <style name="Theme.Nama.Typing" parent="android:Theme.Material.Dialog.NoActionBar">
+        <item name="android:windowSoftInputMode">stateAlwaysVisible|adjustPan</item>
+        <item name="android:colorAccent">#E50914</item>
+    </style>
+</resources>

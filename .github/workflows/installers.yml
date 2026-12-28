@@ -1,0 +1,35 @@
+# Tests both installers without signing in or installing anything.
+name: Installers
+on:
+  push:
+    branches: [main]
+    paths: ['install-iphone.*', '.github/workflows/installers.yml']
+  pull_request:
+    paths: ['install-iphone.*', '.github/workflows/installers.yml']
+permissions:
+  contents: read
+jobs:
+  shell:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo test > test.ipa
+      - run: bash install-iphone.sh --check --ipa test.ipa
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Windows PowerShell
+        shell: powershell
+        run: |
+          Set-Content test.ipa test
+          $out = powershell -ExecutionPolicy Bypass -File .\install-iphone.ps1 -Check -Ipa test.ipa | Out-String
+          Write-Host $out
+          if (-not $out.Contains('Check finished')) { exit 1 }

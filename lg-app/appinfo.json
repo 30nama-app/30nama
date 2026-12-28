@@ -1,0 +1,13 @@
+{
+  "id": "app.nama30.lg",
+  "version": "0.0.0",
+  "vendor": "30nama open source",
+  "type": "web",
+  "main": "index.html",
+  "title": "30nama",
+  "icon": "icon-80.png",
+  "largeIcon": "icon-130.png",
+  "bgColor": "#000000",
+  "resolution": "1920x1080",
+  "disableBackHistoryAPI": true
+}

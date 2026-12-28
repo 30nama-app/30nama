@@ -1,0 +1,4 @@
+// Copy to Local.xcconfig (ignored by git) and fill in your own values.
+// Keep both the same for every update, or iOS treats the build as a different app.
+NAMA_BUNDLE_ID = com.example.yourname.nama30
+DEVELOPMENT_TEAM = ABCDE12345

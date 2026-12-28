@@ -1,0 +1,27 @@
+# Runs on every pull request. The main branch accepts a change only when this passes.
+name: Checks
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  tv:
+    name: TV interface
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: npm install --no-save --ignore-scripts playwright@1.56.1
+      - run: npm test
+        env:
+          CHROME_PATH: /usr/bin/google-chrome
+      - name: Private files stay out
+        run: |
+          if git ls-files | grep -E '(^|/)private/|\.(jks|keystore|p12|pem|cer|mobileprovision|ipa|wgt|ipk|apk|aab)$|(^|/)Local\.xcconfig$'; then exit 1; fi
