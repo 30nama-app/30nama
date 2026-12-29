@@ -168,11 +168,26 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.keyboard.press('ArrowDown');const back=await icon();
  assert(held&&gone&&back,lang+': Back hides the pause icon with the controls, and a key brings both back',{held,gone,back});
  await page.keyboard.press('Enter');await page.evaluate(()=>avl.oncurrentplaytime(101000));await page.waitForSelector('#upnext.count');
- await page.keyboard.press('ArrowDown');await page.keyboard.press('Escape').catch(()=>{});
- await page.evaluate(()=>{if(document.getElementById('player-eps').classList.contains('open'))N.player.closeEps();});
+ await check('Play now is selected as soon as the card appears',()=>({ok:document.getElementById('un-play').classList.contains('focus')&&!N.player.paused}));
+ await page.keyboard.press('ArrowDown');
  const shown=await page.evaluate(()=>document.getElementById('upnext').classList.contains('show'));assert(shown,lang+': the next episode card stays after a key');
  await page.waitForFunction(()=>N.player.index===1&&N.player.be&&!N.player.loading,null,{timeout:14000}).catch(()=>{});
  await check('the next episode starts by itself',()=>({ok:N.player.index===1&&N.player.open,index:N.player.index}));
+ // OK presses what is on screen: Skip intro, then Play now. After Down it pauses, and while paused it plays on.
+ await page.evaluate(()=>{window.seeks=[];webapis.avplay.seekTo=(v,ok)=>{seeks.push(v);if(ok)ok();};const it=n=>({info:{file_id:'s'+n,season:1,episode:n},options:{intro_start:5,intro_end:40,end:100},file:{m3u8:'https://offline.invalid/test.m3u8'}});N.player.start(testPosts[0],[it(1),it(2),it(3)],0);});
+ await page.waitForFunction(()=>N.player.be&&!N.player.loading);await page.evaluate(()=>{N.player.hideChrome();avl.oncurrentplaytime(10000);});await page.waitForSelector('#skip-btn.show.focus');
+ await page.keyboard.press('ArrowDown');await page.keyboard.press('Enter');const paused=await page.evaluate(()=>N.player.paused);await page.keyboard.press('Enter');
+ const plays=await page.evaluate(()=>!N.player.paused&&!seeks.length);await page.keyboard.press('Enter');
+ const skipped=await page.evaluate(()=>({seeks,paused:N.player.paused}));assert(paused&&plays&&skipped.seeks.join()==='40000'&&!skipped.paused,lang+': OK skips the intro, and pauses after Down',{paused,plays,skipped});
+ await page.evaluate(()=>avl.oncurrentplaytime(101000));await page.waitForSelector('#upnext.show');await page.keyboard.press('Enter');await page.waitForTimeout(100);
+ await check('OK plays the next episode',()=>({ok:N.player.index===1&&N.player.open,index:N.player.index}));
+ // A ceremony opens on its first category; choosing another one shows who was honored.
+ await page.evaluate(()=>{N.player.close();const all=N.catalogue.awards;window.realGet=N.api.get;N.api.get=(x,p)=>{if(x!=='search')return realGet(x,p);const out=[];all.forEach((a,i)=>a.items.forEach((t,j)=>{if(t[0]===p.query)out.push(Object.assign({},testPosts[0],{id:'a'+i+'-'+j,title:{english:t[0]},info:{year:t[1]},score:{imdb:{score:8,votes:9000,link:'https://imdb.com/title/'+t[2]}},options:{is_series:a.kind==='series'}}));}));return Promise.resolve({posts:out.slice(0,3)});};N.go('award',{id:'oscar-picture'},{reset:true});});
+ await page.waitForFunction(()=>document.querySelectorAll('.ggrid .card:not(.skel)').length>=14);
+ const oscars=await page.evaluate(()=>{const p=[...document.querySelectorAll('.picks .pill')],r={cur:p.findIndex(x=>x.classList.contains('cur')),n:p.length,notes:document.querySelectorAll('.gn').length};N.nav.focus(p[5]);return r;});
+ await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelectorAll('.gn').length>=7);
+ const actress=await page.evaluate(()=>{N.api.get=realGet;return document.querySelector('.gn').textContent;});
+ assert(oscars.cur===0&&oscars.n===11&&!oscars.notes&&/^.+ · \d{4}/.test(actress),lang+': an award ceremony shows its categories and who was honored',{oscars,actress});
  // A direct file goes through the helper, waits for more when the link is too slow, and is opened directly when that fails.
  await page.evaluate(()=>{
   N.player.close();window.opened=[];window.state='';const av=webapis.avplay;av.getVersion=()=>'1';av.open=u=>opened.push(u);av.play=()=>{state='play';};av.pause=()=>{state='pause';};

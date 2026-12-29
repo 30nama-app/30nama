@@ -240,7 +240,7 @@ fun BrowsePage() {
         item { Section(store.tr("Studios", "استودیوها")) { Catalogue.shared.studios.forEach { Opens(it.name(store.fa), screen = Screen.Shelf(it)) } } }
         item {
             Section(store.tr("Awards", "جوایز")) {
-                Catalogue.shared.awards.forEach { Opens(if (store.fa) it.fa else it.en, screen = Screen.Awards(AwardQuery(it.id, winners = true))) }
+                Catalogue.shared.ceremonies.forEach { Opens(it.name(store.fa), screen = Screen.Awards(AwardQuery(Catalogue.shared.awards(it.id).first().id, winners = true))) }
                 Line(store.tr("Nominees by Year", "نامزدها بر اساس سال"), value = if (years.value) "−" else "+", onClick = { years.value = !years.value })
                 if (years.value) News.years().forEach { Opens(it.toString(), screen = Screen.Awards(AwardQuery(year = it))) }
             }

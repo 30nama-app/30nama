@@ -170,6 +170,13 @@ struct PlayerView: View {
                            if !editing, let value = scrub { model.seek(value) }
                            if !editing { scrub = nil; hideToken = UUID() }
                        })
+                    .background(alignment: .leading) {
+                        // How far the film is downloaded.
+                        GeometryReader { box in
+                            Capsule().fill(.white.opacity(0.35)).frame(width: box.size.width * min(1, model.buffered / max(1, model.duration)), height: 4)
+                                .frame(maxHeight: .infinity)
+                        }.accessibilityHidden(true)
+                    }
                     .accessibilityAdjustableAction { direction in model.seek(model.elapsed + (direction == .increment ? 10 : -10)) }
                     .accessibilityLabel(store.tr("Playback position", "موقعیت پخش"))
                 Text(time(model.duration)).monospacedDigit()
@@ -213,6 +220,9 @@ struct PlayerView: View {
             List {
                 Section {
                     if model.actualHeight > 0 { LabeledContent(store.tr("Currently Playing", "در حال پخش"), value: "\(model.actualHeight)p") }
+                    if !model.playingDownload, model.buffered > model.elapsed {
+                        LabeledContent(store.tr("Ready", "آماده"), value: Duration.seconds(model.buffered - model.elapsed).formatted(.time(pattern: .minuteSecond)))
+                    }
                     LabeledContent(store.tr("Engine", "پخش‌کننده"), value: model.engineKind.label)
                     if let selected = model.selected {
                         if model.engineKind == .native && selected.vlcSupported {

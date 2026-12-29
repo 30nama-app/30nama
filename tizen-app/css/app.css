@@ -192,6 +192,10 @@ html[dir=rtl] .card.k-top .rank{left:auto;right:-6px}
 .gcell .gt{position:absolute;top:314px;left:0;right:0;font-size:var(--t-cap);color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:opacity 1ms}
 html[dir=rtl] .gcell .gt{right:0;left:0}
 .card.focus+.gt{color:var(--text-1)}
+/* who an award was for */
+.gcell.noted{height:384px}
+.gcell .gn{position:absolute;top:350px;left:0;right:0;max-height:52px;overflow:hidden;font-size:18px;line-height:26px;color:var(--text-2);unicode-bidi:plaintext}
+html[dir=rtl] .gcell .gn{text-align:right}
 .card.k-tile{width:360px;height:200px;border-radius:var(--r-tile)}
 .card.k-tile::before{border-radius:var(--r-tile)}
 .card.k-tile::after{border-radius:calc(var(--r-tile) + 6px)}
@@ -438,6 +442,8 @@ html[dir=rtl] .arch .sorts .pill+.pill{margin-left:0;margin-right:12px}
 .cats{position:relative;margin-top:190px;margin-left:var(--start);width:1640px;display:flex;flex-wrap:wrap}
 html[dir=rtl] .cats{margin-left:0;margin-right:var(--start)}
 .cats.more{margin-top:0}
+.cats.picks{position:absolute;top:160px;left:var(--start);margin:0;width:1700px}
+html[dir=rtl] .cats.picks{left:auto;right:var(--start);margin:0}
 .cats .pill{margin-right:12px;margin-bottom:12px}
 html[dir=rtl] .cats .pill{margin-right:0;margin-left:12px}
 .sec-h{position:relative;margin:28px 0 24px;margin-left:var(--start);font-size:var(--t-l);font-weight:700}

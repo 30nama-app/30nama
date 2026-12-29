@@ -27,6 +27,8 @@ final class PlayerModel: ObservableObject {
     @Published var selected: MediaSource?
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
+    /// The second up to which the film is downloaded.
+    @Published var buffered: Double = 0
     @Published var actualHeight = 0
     @Published var loading = true
     @Published var waiting = false
@@ -194,6 +196,7 @@ final class PlayerModel: ObservableObject {
         elapsed = position
         pendingPosition = position
         duration = 0
+        buffered = 0
         ended = false
         wantPlaying = true
         paused = false
@@ -537,6 +540,10 @@ final class PlayerModel: ObservableObject {
         keepAwake(!paused)
         ticks += 1
         if ticks % 8 == 0 { refreshTracks() }
+        if ticks % 4 == 0 {
+            let end = engine.readAhead()
+            if abs(buffered - end) >= 1 { buffered = end }
+        }
         let text = track.text(at: elapsed - offset)
         if subtitleText != text { subtitleText = text }
         if UserDefaults.standard.bool(forKey: "auto-skip"), engine.playing,

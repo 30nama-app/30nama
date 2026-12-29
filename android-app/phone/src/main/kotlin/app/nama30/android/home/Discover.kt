@@ -42,7 +42,8 @@ import kotlin.math.min
 
 class DiscoverRow(val id: String, val title: Localized, val posts: List<Post>, val more: Screen? = null)
 class HeroSlide(val id: String, val label: Localized, val post: Post)
-class Found(val posts: List<Post>, val more: Boolean)
+/** `notes`: lines to show under a title. */
+class Found(val posts: List<Post>, val more: Boolean, val notes: Map<String, List<String>> = emptyMap())
 
 /**
  * Builds the changing part of Home. Lists are kept on disk for the week, so Home opens at once and only
@@ -209,7 +210,7 @@ object Discover {
     }
     /** One title by name, checked against its IMDb number when both sides have one. */
     private suspend fun find(title: String, year: Int, series: Boolean, imdb: String = "", now: Boolean = false, store: AppStore): Post? {
-        val key = "$title|$year|$series"
+        val key = key(title, year, series)
         cache.found[key]?.let { if (it.post != null || now() - it.date < 2 * DAY) return it.post }
         val posts = store.request("search", mapOf("query" to title, "streamonly" to "false", "page" to "1"), background = !now).posts
         val wanted = Titles.plain(title)
@@ -224,6 +225,7 @@ object Discover {
         cache.found += key to Match(now(), match)
         return match
     }
+    private fun key(title: String, year: Int, series: Boolean) = "$title|$year|$series"
     private fun buzz(post: Post) = post.quality + 0.75 * log10(1.0 + post.likes)
     private suspend fun topRated(kind: String, votes: Int, store: AppStore): List<Post> {
         val posts = twoPages(TitleQuery(kind, score = 8.0), store, 1 + Week.current % 4)
@@ -234,9 +236,14 @@ object Discover {
     // Streaming services and studios
 
     /** Well-rated titles trending on a service in the US, from JustWatch's public list. No account detail is sent. */
-    private suspend fun chart(service: Catalogue.Shelf): Chart {
-        charts[service.id]?.let { if (now() - it.date < 21_600_000) return it }
-        fun list(name: String) = "$name:popularTitles(country:US,filter:\$$name,first:60,sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}"
+    private suspend fun chart(service: Catalogue.Shelf, all: Boolean = false): Chart {
+        // `all`: up to 300 of each kind for the service's own screen, otherwise the first 60 for Home.
+        val key = service.id + if (all) ":all" else ""
+        val starts = if (all) listOf(0, 100, 200) else listOf(0)
+        charts[key]?.let { if (now() - it.date < 21_600_000) return it }
+        fun list(name: String) = starts.joinToString(" ") {
+            "$name$it:popularTitles(country:US,filter:\$$name,first:${if (all) 100 else 60},offset:$it,sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}"
+        }
         val body = buildJsonObject {
             put("query", "query(\$movie:TitleFilter,\$series:TitleFilter){" + list("movie") + " " + list("series") + "}")
             putJsonObject("variables") {
@@ -248,16 +255,47 @@ object Discover {
             }
         }
         val value = Http.json(Request.Builder().url("https://apis.justwatch.com/graphql").post(body.toString().toRequestBody("application/json".toMediaType())).build())["data"]
-        fun titles(name: String) = value[name]["edges"].array.map { it["node"]["content"] }
+        fun titles(name: String) = starts.flatMap { value["$name$it"]["edges"].array }.map { it["node"]["content"] }
             .filter { it["title"].text.isNotEmpty() && it["scoring"]["imdbVotes"].double >= 3000 } // a high score from a handful of votes says nothing
             .map { Listed(it["title"].text, it["originalReleaseYear"].int, name == "series", it["externalIds"]["imdbId"].text) }
+            .distinctBy { it.imdb.ifEmpty { it.title + it.year } }
         val chart = Chart(now(), titles("series"), titles("movie"))
         if (chart.series.isEmpty() && chart.movies.isEmpty()) throw IOException("Empty list")
-        charts[service.id] = chart
+        charts[key] = chart
         return chart
+    }
+
+    /**
+     * A list from outside names hundreds of titles, and searching 30nama finds one title per request. So its most saved
+     * well-rated titles are read first, a whole page per request, and only what they lack is searched by name. In memory only.
+     */
+    private class Pool { val date = now(); var next = 1; val ids = mutableMapOf<String, Post>(); val names = mutableMapOf<String, MutableList<Post>>() }
+    private val pools = mutableMapOf<String, Pool>()
+    private const val POOL = 12
+    private fun pool(series: Boolean): Pool {
+        val key = "$language:$series"
+        pools[key]?.let { if (now() - it.date < 21_600_000) return it }
+        return Pool().also { pools[key] = it }
+    }
+    private suspend fun learn(series: Boolean, store: AppStore) {
+        val pool = pool(series)
+        val posts = TitleQuery(if (series) "series" else "movie", score = 7.0).run(store, pool.next++)
+        if (posts.isEmpty()) pool.next = POOL + 1
+        for (post in posts) {
+            post.imdbID?.let { pool.ids[it] = post }
+            pool.names.getOrPut(Titles.plain(post.bareTitle)) { mutableListOf() } += post
+        }
+    }
+    private fun pooled(item: Listed): Post? {
+        val pool = pool(item.series)
+        if (item.imdb.isNotEmpty()) pool.ids[item.imdb]?.let { return it }
+        return pool.names[Titles.plain(item.title)]?.firstOrNull {
+            (it.imdbID == null || item.imdb.isEmpty()) && it.yearNumber != 0 && item.year != 0 && abs(it.yearNumber - item.year) <= 1
+        }
     }
     /** By the listed name, then by the English name (JustWatch lists some anime under the Japanese one). */
     private suspend fun match(item: Listed, now: Boolean, store: AppStore): Post? {
+        pooled(item)?.let { return it }
         find(item.title, item.year, item.series, item.imdb, now, store)?.let { return it }
         if (item.imdb.isEmpty()) return null
         val name = attempt { Http.json("https://v3-cinemeta.strem.io/meta/${if (item.series) "series" else "movie"}/${item.imdb}.json", 10) }?.get("meta")?.get("name")?.text.orEmpty()
@@ -296,24 +334,57 @@ object Discover {
         val films = News.films(studio).take(12) + (0 until min(size, all.size)).map { all[(start + it) % all.size] }
         return good(studio, match(films.map(::listed), 34, store))
     }
-    /** One page of a service or studio for its own screen. */
+    private class ShelfList(var left: List<Listed>) { val date = now(); val ids = mutableSetOf<String>(); var dry = false; val parts = mutableListOf<List<Post>>() }
+    private val shelves = mutableMapOf<String, ShelfList>()
+    /** The next part of a service or studio for its own screen, given as soon as anything is found; the screen asks on until it is full. */
     suspend fun page(shelf: Catalogue.Shelf, series: Boolean, number: Int, store: AppStore): Found {
         prepare(store)
-        if (shelf.studio) return resolve((News.films(shelf) + shelf.items).map(::listed), number, store).let { Found(good(shelf, it.posts), it.more) }
-        val chart = chart(shelf)
-        return resolve(if (series) chart.series else chart.movies, number, store)
+        val key = "$language:${shelf.id}:$series"
+        val list = shelves[key]?.takeIf { now() - it.date < 21_600_000 && number <= it.parts.size }
+            ?: ShelfList(if (shelf.studio) (News.films(shelf) + shelf.items).map(::listed) else chart(shelf, all = true).let { if (series) it.series else it.movies }).also { shelves[key] = it }
+        list.parts.getOrNull(number)?.let { return Found(it, number + 1 < list.parts.size || list.left.isNotEmpty()) }
+        val posts = nextPart(list, shelf, !shelf.studio && series, store)
+        list.parts += posts
+        save()
+        return Found(posts, list.left.isNotEmpty())
+    }
+    private suspend fun nextPart(list: ShelfList, shelf: Catalogue.Shelf, series: Boolean, store: AppStore): List<Post> {
+        fun give(found: List<Pair<Listed, Post?>>): List<Post> {
+            val done = found.map { it.first }.toSet()
+            list.left = list.left.filter { it !in done }
+            val posts = found.mapNotNull { it.second }
+            return (if (shelf.studio) good(shelf, posts) else posts).filter { list.ids.add(it.id) }
+        }
+        repeat(4) {
+            val ready = give(list.left.asSequence().mapNotNull { item -> (cache.found[key(item.title, item.year, item.series)]?.post ?: pooled(item))?.let { item to it } }.take(42).toList())
+            if (ready.isNotEmpty() || list.left.isEmpty()) return ready
+            if (!list.dry && pool(series).next <= POOL) {
+                list.dry = attempt { coroutineScope { listOf(async { learn(series, store) }, async { learn(series, store) }).awaitAll() } } == null || list.left.count { pooled(it) != null } < 3
+                return@repeat
+            }
+            var failure: Exception? = null
+            val found = coroutineScope {
+                list.left.take(6).map { item ->
+                    async {
+                        try { item to match(item, true, store) } catch (error: CancellationException) { throw error } catch (error: Exception) { failure = error; null }
+                    }
+                }.awaitAll().filterNotNull()
+            }
+            if (found.isEmpty()) failure?.let { throw it }
+            give(found).let { if (it.isNotEmpty()) return it }
+        }
+        return emptyList()
     }
     /** One page of award winners or nominees. */
     suspend fun page(query: AwardQuery, number: Int, store: AppStore): Found {
         prepare(store)
-        val result = resolve(News.titles(query).map(::listed), number, store)
-        return Found(result.posts.filter(query::matches), result.more)
-    }
-    private suspend fun resolve(all: List<Listed>, number: Int, store: AppStore): Found = coroutineScope {
-        val size = 12
-        val posts = all.drop(number * size).take(size).map { async { match(it, true, store) } }.awaitAll().filterNotNull()
+        val size = 6
+        val all = News.titles(query)
+        val found = coroutineScope { all.drop(number * size).take(size).map { item -> async { match(listed(item), true, store)?.let { it to item } } }.awaitAll().filterNotNull() }
         save()
-        Found(posts, all.size > (number + 1) * size)
+        // Who was honored and when, by title: a series often stands for several people.
+        val people = found.filter { it.second.person.isNotEmpty() }.groupBy({ it.first.id }) { "${it.second.person} · ${it.second.honored}" }
+        return Found(found.map { it.first }.filter(query::matches), all.size > (number + 1) * size, people)
     }
 
     // Awards
@@ -321,7 +392,7 @@ object Discover {
     /** The Oscars every week, then one more film award and one series award by turns. */
     private val awards: List<Catalogue.Award>
         get() {
-            val all = Catalogue.shared.awards
+            val all = Catalogue.shared.mainAwards
             return all.filter { it.id == "oscar-picture" } + listOf("movie", "series").mapNotNull { kind ->
                 all.filter { it.kind == kind && it.id != "oscar-picture" }.let { if (it.isEmpty()) null else it[Week.current % it.size] }
             }

@@ -32,7 +32,7 @@ data class AwardQuery(
  * Wikipedia's award tables and new studio films from Wikidata, a few at a time in the background. No account detail is sent.
  */
 object News {
-    data class Nominee(val title: String, val year: Int, val series: Boolean, val imdb: String, val honored: Int, val won: Boolean, val count: Int = 1)
+    data class Nominee(val title: String, val year: Int, val series: Boolean, val imdb: String, val honored: Int, val won: Boolean, val person: String = "", val count: Int = 1)
     @Serializable private data class AwardBlock(val date: Long, val items: List<Catalogue.Item>)
     @Serializable private data class FilmBlock(val date: Long, val items: List<Catalogue.Film>)
     @Serializable private data class Saved(val awards: Map<String, AwardBlock> = emptyMap(), val studios: Map<String, FilmBlock> = emptyMap())
@@ -54,7 +54,7 @@ object News {
         val new = saved.awards[award.id]?.items.orEmpty()
         if (new.isEmpty()) return@getOrPut award.items
         val list = award.items.toMutableList()
-        fun key(item: Catalogue.Item) = "${item.honored}" + Titles.plain(item.title)
+        fun key(item: Catalogue.Item) = "${item.honored}" + Titles.plain(item.title) + Titles.plain(item.person)
         val at = mutableMapOf<String, Int>()
         list.forEachIndexed { index, item -> if (item.honored >= KNOWN - 1) at[key(item)] = index }
         for (item in new) {
@@ -62,16 +62,16 @@ object News {
             if (index != null) { if (item.won) list[index] = list[index].copy(won = true) }
             else {
                 at[key(item)] = list.size
-                list += Catalogue.Item(item.title, if (award.series) 0 else item.honored, "", item.honored, item.won)
+                list += Catalogue.Item(item.title, if (award.series) 0 else item.honored, "", item.honored, item.won, item.person)
             }
         }
         list.sortedWith(compareByDescending<Catalogue.Item> { it.honored }.thenByDescending { it.won })
     }
-    private fun nominee(item: Catalogue.Item, award: Catalogue.Award) = Nominee(item.title, item.year, award.series, item.imdb, item.honored, item.won)
+    private fun nominee(item: Catalogue.Item, award: Catalogue.Award) = Nominee(item.title, item.year, award.series, item.imdb, item.honored, item.won, item.person)
     /** Everything nominated in one year (0 for all years), winners first; each title once. */
     fun nominees(year: Int): List<Nominee> {
         val list = LinkedHashMap<String, Nominee>()
-        for (award in Catalogue.shared.awards) for (item in entries(award)) if (year == 0 || item.honored == year) {
+        for (award in Catalogue.shared.mainAwards) for (item in entries(award)) if (year == 0 || item.honored == year) {
             val key = Titles.plain(item.title) + (if (award.series) "|s" else "") + (if (year == 0 && !award.series) "|${item.year / 3}" else "")
             val old = list[key]
             list[key] = old?.copy(won = old.won || item.won, count = old.count + 1, imdb = old.imdb.ifEmpty { item.imdb }) ?: nominee(item, award)
@@ -90,7 +90,7 @@ object News {
     /** The years with enough nominees for a row; for one award, every year it has. */
     fun years(id: String = ""): List<Int> {
         val count = mutableMapOf<Int, Int>()
-        for (award in Catalogue.shared.awards) if (if (id.isEmpty()) award.hasNominees else award.id == id)
+        for (award in Catalogue.shared.awards) if (if (id.isEmpty()) award.hasNominees && award.main else award.id == id)
             for (item in entries(award)) if (id.isNotEmpty() || !item.won) count.merge(item.honored, 1, Int::plus)
         return count.filter { id.isNotEmpty() || it.key >= 1990 && it.value >= 8 }.keys.sortedDescending()
     }
@@ -107,16 +107,13 @@ object News {
 
     // Staying current
 
+    private fun old(date: Long?, days: Int = 7) = date == null || System.currentTimeMillis() - date > days * DAY
     /** At most `limit` old pages are read again each time Home loads. */
     suspend fun refresh(limit: Int, studios: List<Catalogue.Shelf>) {
-        fun old(date: Long?, days: Int) = date == null || System.currentTimeMillis() - date > days * DAY
         var left = limit
-        for (award in Catalogue.shared.awards) if (left > 0 && old(saved.awards[award.id]?.date, 7)) {
+        for (award in Catalogue.shared.mainAwards) if (left > 0 && old(saved.awards[award.id]?.date)) {
             left--
-            val items = attempt { read(award) } ?: continue
-            saved = saved.copy(awards = saved.awards + (award.id to AwardBlock(System.currentTimeMillis(), items)))
-            merged.clear()
-            Files.write(file, Saved.serializer(), saved)
+            update(award)
         }
         for (studio in studios) if (left > 0 && old(saved.studios[studio.id]?.date, 14)) {
             left--
@@ -124,6 +121,16 @@ object News {
             saved = saved.copy(studios = saved.studios + (studio.id to FilmBlock(System.currentTimeMillis(), films)))
             Files.write(file, Saved.serializer(), saved)
         }
+    }
+    private suspend fun update(award: Catalogue.Award) {
+        val items = attempt { read(award) } ?: return
+        saved = saved.copy(awards = saved.awards + (award.id to AwardBlock(System.currentTimeMillis(), items)))
+        merged.clear()
+        Files.write(file, Saved.serializer(), saved)
+    }
+    /** Reads the later winners of an award that was just opened, for the next time. */
+    suspend fun opened(id: String) {
+        Catalogue.shared.awards.firstOrNull { it.id == id }?.takeIf { !it.main && old(saved.awards[id]?.date) }?.let { update(it) }
     }
     private suspend fun json(base: String, query: Map<String, String>): J {
         val url = base.toHttpUrl().newBuilder().apply { query.forEach { (key, value) -> addQueryParameter(key, value) } }.build()
@@ -133,8 +140,8 @@ object News {
         mapOf("action" to "parse", "prop" to "text", "redirects" to "1", "format" to "json", "formatversion" to "2", "page" to page))["parse"]["text"].text
     private suspend fun read(award: Catalogue.Award): List<Catalogue.Item> {
         val year = thisYear
-        val page = wiki(award.page)
-        var items = withContext(Dispatchers.Default) { AwardTables.rows(page).filter { it.honored >= KNOWN } }
+        val page = wiki(award.page).let { if (award.id == "venice-director") it.substringBefore("id=\"Defunct") else it } // older prizes of the same name
+        var items = withContext(Dispatchers.Default) { AwardTables.rows(page, people = award.personal).filter { it.honored >= KNOWN } }
         if (!award.hasNominees || award.id == "cannes") items = items.map { it.copy(won = true) } // a page of winners only
         if (award.id == "cannes") attempt { wiki("$year Cannes Film Festival") }?.let { festival ->
             items = items + withContext(Dispatchers.Default) { AwardTables.rows(AwardTables.competition(festival), year) }.map { it.copy(won = false) }
@@ -158,22 +165,40 @@ object AwardTables {
     private val colour = Regex("""background(-color)?:\s*#?(FAEB86|B0C4DE|EEDD82)""", RegexOption.IGNORE_CASE)
     private val heading = Regex("^(main |in |feature film |official )*competition", RegexOption.IGNORE_CASE)
 
-    /** `year` is given for a festival's own page, which lists titles without years. */
-    fun rows(html: String, year: Int? = null): List<Catalogue.Item> {
+    private val head = Regex("""<th[\s\S]*?</th>""")
+    private val dated = Regex("""^(19|20)\d\d""")
+    private val spans = Regex("""^[^>]*rowspan="?(\d+)""")
+
+    /**
+     * `year` is given for a festival's own page, which lists titles without years.
+     * With `people`, the first cell of a row names the person, also for the rows it spans.
+     */
+    fun rows(html: String, year: Int? = null, people: Boolean = false): List<Catalogue.Item> {
         val result = mutableListOf<Catalogue.Item>()
         for (table in if (year == null) tables(html) else listOf(html.replace("<li", "<tr"))) {
+            if (people && !plain(head.find(table)?.value.orEmpty()).startsWith("year", true)) continue // tables of records
             var current = year ?: 0
+            var person = ""
+            var span = 0
             for (row in table.split("<tr").drop(1)) {
                 val start = listOf(row.indexOf("<i>"), row.indexOf("<i ")).filter { it >= 0 }.minOrNull() ?: -1
                 val end = if (start < 0) -1 else row.indexOf("</i>", start).let { if (it < 0) -1 else it + 4 }
                 val before = if (start >= 0 && end >= 0) row.substring(0, start) else row
                 if (year == null) yearPattern.find(plain("<$before"))?.let { current = it.value.toInt() }
+                if (people) {
+                    val cells = before.split("<td").drop(1).let { if (start >= 0 && end >= 0) it.dropLast(1) else it }.filterNot { dated.containsMatchIn(plain("<td$it")) }
+                    if (span > 0) span--
+                    else if (cells.isNotEmpty()) {
+                        person = plain("<td" + cells[0]).trimEnd(' ', '‡', '†', '*', '§', '#', '^')
+                        span = (spans.find(cells[0])?.groupValues?.get(1)?.toIntOrNull() ?: 1) - 1
+                    }
+                }
                 if (start < 0 || end < 0 || current <= 0) continue
                 val cell = row.substring(start, end)
                 val title = plain(cell).ifEmpty { continue }
                 // Winners have a coloured background or bold text.
                 val bold = before.lastIndexOf("<b>").let { it >= 0 && it > before.lastIndexOf("</b>") }
-                result += Catalogue.Item(title, 0, "", current, colour.containsMatchIn(before) || bold || "<b>" in cell)
+                result += Catalogue.Item(title, 0, "", current, colour.containsMatchIn(before) || bold || "<b>" in cell, person)
             }
         }
         return result

@@ -42,6 +42,9 @@ protocol MediaEngine: AnyObject {
     func selectAudio(_ id: String)
     func selectSubtitle(_ id: String)
     func stop()
+    /// Called every second while a film is open, also while paused. Downloads ahead, five minutes at most but only one
+    /// right after a jump, and returns the second up to which the film is ready (0: not known).
+    func readAhead() -> Double
 }
 
 @MainActor
@@ -61,26 +64,72 @@ final class NativeEngine: ObservableObject, MediaEngine {
     var selectedAudio = ""
     var selectedSubtitle = ""
     private var loadID = UUID()
-    var failure: Bool { player.currentItem?.status == .failed || player.status == .failed }
+    private var request = UUID()
+    private var jumped = Date()
+    private var ahead: ReadAhead?
+    private var source: MediaSource?
+    private var external: NSKeyValueObservation?
+    private var switching = false
+    var failure: Bool { !switching && (player.currentItem?.status == .failed || player.status == .failed) }
     var ended: Bool { duration > 0 && time >= duration - 0.5 }
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.preventsDisplaySleepDuringVideoPlayback = true
+        external = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] _, _ in
+            Task { @MainActor in await self?.openDirectly() }
+        }
+    }
+    /// AirPlay makes the television fetch the film itself, and it cannot reach the server inside this app.
+    private func openDirectly() async {
+        guard player.isExternalPlaybackActive, ahead != nil, let source, !switching else { return }
+        switching = true
+        defer { switching = false }
+        let place = time, moving = player.timeControlStatus != .paused
+        try? await open(source, from: source.url, at: place, within: nil)
+        ahead?.stop(); ahead = nil
+        if moving { player.play() }
     }
     private func finite(_ value: Double) -> Double { value.isFinite ? max(0, value) : 0 }
     func load(_ source: MediaSource, at position: Double) async throws {
         let id = UUID()
-        loadID = id
+        request = id
+        loadID = UUID()
+        self.source = source
         player.pause()
         player.replaceCurrentItem(with: nil)
-        let asset = AVURLAsset(url: source.url)
+        if ahead?.status.bad == true { ReadAhead.misses += 1 }
+        ahead?.stop(); ahead = nil
+        let airplay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
+        if source.direct && !source.url.isFileURL && !airplay && !player.isExternalPlaybackActive && ReadAhead.misses < 2, let helper = await ReadAhead.open(source.url) {
+            guard request == id, !Task.isCancelled else { helper.stop(); throw CancellationError() }
+            ahead = helper
+            do { try await open(source, from: helper.local, at: position, within: 30); return }
+            catch {
+                helper.stop()
+                if ahead === helper { ahead = nil }
+                guard request == id, !Task.isCancelled, !(error is CancellationError), !(error is NativeMediaError) else { throw error }
+                ReadAhead.misses += 1
+            }
+        }
+        guard request == id, !Task.isCancelled else { throw CancellationError() }
+        try await open(source, from: source.url, at: position, within: nil)
+    }
+    private func open(_ source: MediaSource, from url: URL, at position: Double, within limit: Double?) async throws {
+        let id = UUID()
+        loadID = id
+        let asset = AVURLAsset(url: url)
+        if let limit {
+            // Nothing else stops a load that never answers.
+            Task { try? await Task.sleep(for: .seconds(limit)); if loadID == id, player.currentItem == nil { asset.cancelLoading() } }
+        }
         guard try await asset.load(.isPlayable), loadID == id, !Task.isCancelled else { throw ProviderError.unavailable }
         let item = AVPlayerItem(asset: asset)
         // This is only a ceiling on adaptive streams, never an exact bitrate lock.
         item.preferredPeakBitRate = Double(source.ceiling)
-        item.preferredForwardBufferDuration = 20
+        item.preferredForwardBufferDuration = ahead == nil ? 60 : 30
+        jumped = Date()
         player.replaceCurrentItem(with: item)
         let a = try? await asset.loadMediaSelectionGroup(for: .audible)
         let s = try? await asset.loadMediaSelectionGroup(for: .legible)
@@ -115,7 +164,21 @@ final class NativeEngine: ObservableObject, MediaEngine {
     func pause() { player.pause() }
     func seek(_ seconds: Double) async {
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
+        jumped = Date()
         await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+    func readAhead() -> Double {
+        guard let item = player.currentItem else { return 0 }
+        // With the helper, the film waits there and not in the player.
+        let wanted: Double = ahead != nil ? 30 : Date().timeIntervalSince(jumped) < 20 ? 60 : 300
+        if item.preferredForwardBufferDuration != wanted { item.preferredForwardBufferDuration = wanted }
+        let now = time
+        if let ahead {
+            ahead.update(time: now, duration: duration)
+            let end = ahead.status.end(duration)
+            if end > now { return end }
+        }
+        return item.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }.map { finite($0.end.seconds) } ?? 0
     }
     func selectAudio(_ id: String) {
         guard let audioGroup, let option = audioOptions[id] else { return }
@@ -128,8 +191,11 @@ final class NativeEngine: ObservableObject, MediaEngine {
     }
     func stop() {
         loadID = UUID()
+        request = UUID()
         player.pause()
         player.replaceCurrentItem(with: nil)
+        ahead?.stop(); ahead = nil
+        source = nil
     }
 }
 

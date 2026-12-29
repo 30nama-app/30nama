@@ -215,7 +215,7 @@
 
   function get(name, params, now) { return N.api.get(name, params, { bg: !now }); }
   function postsOf(r) { return ((r && (r.posts || r.items || r.list)) || []).map(function (x) { return x && x.post ? x.post : x; }).filter(function (x) { return x && x.id; }); }
-  function query(q, page) {
+  function query(q, page, now) {
     var f = { type: [q.type], stream: 'true' };
     if (q.genre && q.genre.length) f.genre = q.genre;
     if (q.lang) f.language = q.lang;
@@ -223,7 +223,7 @@
     if (q.min) f.min_year = String(q.min);
     if (q.max) f.max_year = String(q.max);
     if (q.score) f.imdb_rate = q.score;
-    return get('advanced_search', { parameters: JSON.stringify(f), orderby: q.sort || 'favorite', order: 'DESC', page: page }).then(function (r) {
+    return get('advanced_search', { parameters: JSON.stringify(f), orderby: q.sort || 'favorite', order: 'DESC', page: page }, now).then(function (r) {
       // 30nama ignores a filter it does not know, so check what came back
       return postsOf(r).filter(function (p) {
         var k = opts(p).is_series, g = slugs(p), nets = p.network instanceof Array ? p.network : [];
@@ -268,26 +268,49 @@
   }
   /* ---------- streaming services and studios ---------- */
   // Well-rated titles trending on a service in the US, from JustWatch's public list: { movie: [...], series: [...] }. No account detail is sent.
+  // `all`: up to 300 of each kind for the service's own screen, otherwise the first 60 for Home
   var charts = {};
-  function chart(s) {
-    var c = charts[s.id]; if (c && Date.now() - c.t < DAY / 4) return Promise.resolve(c.v);
+  function chart(s, all) {
+    var id = s.id + (all ? ':all' : ''), c = charts[id], from = all ? [0, 100, 200] : [0]; if (c && Date.now() - c.t < DAY / 4) return Promise.resolve(c.v);
     function f(type) { return { packages: [s.pack], objectTypes: [type], imdbScore: { min: 7 } }; }
-    function q(k) { return k + ':popularTitles(country:US,filter:$' + k + ',first:60,sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}'; }
+    function q(k) { return from.map(function (n) { return k + n + ':popularTitles(country:US,filter:$' + k + ',first:' + (all ? 100 : 60) + ',offset:' + n + ',sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}'; }).join(' '); }
     return fetch('https://apis.justwatch.com/graphql', { method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ query: 'query($movie:TitleFilter,$series:TitleFilter){' + q('movie') + ' ' + q('series') + '}', variables: { movie: f('MOVIE'), series: f('SHOW') } }) })
       .then(function (r) { if (!r.ok) throw new Error('charts ' + r.status); return r.json(); }).then(function (j) {
         var v = {}; if (!j || !j.data) throw new Error('charts');
         ['movie', 'series'].forEach(function (k) {
-          v[k] = ((j.data[k] && j.data[k].edges) || []).map(function (e) { return e.node.content; })
+          var seen = {};
+          v[k] = from.reduce(function (l, n) { return l.concat((j.data[k + n] && j.data[k + n].edges) || []); }, []).map(function (e) { return e.node.content; })
             .filter(function (x) { return x.title && x.scoring && x.scoring.imdbVotes >= 3000; }) // a high score from a handful of votes says nothing
-            .map(function (x) { return { t: x.title, y: x.originalReleaseYear || 0, s: k === 'series', i: (x.externalIds && x.externalIds.imdbId) || '' }; });
+            .map(function (x) { return { t: x.title, y: x.originalReleaseYear || 0, s: k === 'series', i: (x.externalIds && x.externalIds.imdbId) || '' }; })
+            .filter(function (x) { var n = x.i || x.t + x.y; return !seen[n] && (seen[n] = 1); });
         });
         if (!v.movie.length && !v.series.length) throw new Error('charts empty');
-        charts[s.id] = { t: Date.now(), v: v }; return v;
+        charts[id] = { t: Date.now(), v: v }; return v;
       });
+  }
+  // A list from outside names hundreds of titles, and searching 30nama finds one title per request. So its most saved well-rated
+  // titles are read first, a whole page per request, and only what they lack is searched by name. Kept in memory only.
+  var pools = {}, POOL = 12;
+  function pool(k) { var id = N.lang + k, o = pools[id]; if (!o || Date.now() - o.t > DAY / 4) o = pools[id] = { t: Date.now(), next: 1, ids: {}, names: {} }; return o; }
+  function learn(k) {
+    var o = pool(k), norm = N.tmdb._norm;
+    return query({ type: k, score: 7 }, o.next++, true).then(function (ps) {
+      if (!ps.length) o.next = POOL + 1;
+      ps.forEach(function (p) {
+        var x = { p: slim(p), i: imdbId(p) }, n = norm(N.tmdb._stripYear((p.title && p.title.english) || ''));
+        if (x.i) o.ids[x.i] = x; if (n) (o.names[n] = o.names[n] || []).push(x);
+      });
+    });
+  }
+  function pooled(it) {
+    var o = pool(it.s ? 'series' : 'movie'); if (it.i && o.ids[it.i]) return o.ids[it.i].p;
+    var x = (o.names[N.tmdb._norm(it.t)] || []).filter(function (x) { var y = year(x.p); return !(x.i && it.i) && it.y && y && Math.abs(y - it.y) <= 1; })[0];
+    return x ? x.p : null;
   }
   // by the listed name, then by the English name (JustWatch lists some anime under the Japanese one)
   function match(it, now) {
+    var known = pooled(it); if (known) return Promise.resolve(known);
     return find(it.t, it.y, it.s, it.i, now).then(function (p) {
       if (p || !it.i) return p;
       return fetch('https://v3-cinemeta.strem.io/meta/' + (it.s ? 'series' : 'movie') + '/' + it.i + '.json').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }).then(function (j) {
@@ -335,34 +358,75 @@
   function shelf(id) { return N.catalogue.services.concat(N.catalogue.studios).filter(function (s) { return s.id === id; })[0]; }
   D.shelfName = function (id) { var s = shelf(id); return s ? (N.lang === 'fa' ? s.fa : s.en) : ''; };
   D.isStudio = function (id) { return !!(shelf(id) || {}).items; };
-  // one page of a service or studio for its own screen
+  // The next part of a service or studio for its own screen, given as soon as anything is found; the screen asks on until it is full.
+  // Parts are kept for a while, so going back to the screen shows the same titles in the same places.
+  var shelves = {};
+  function shelfList(id, k) {
+    var key = N.lang + ':' + id + ':' + k, c = shelves[key];
+    if (!c || Date.now() - c.t > DAY / 4) c = shelves[key] = { t: Date.now(), k: k, s: shelf(id), left: null, ids: {}, dry: false, parts: [] };
+    return c;
+  }
+  D.shelfHot = function (id, k, page) { var x = shelfList(id, k).parts[page - 1]; return !!(x && x.done); };
   D.shelf = function (id, k, page) {
-    var s = shelf(id), n = 14;
-    return (s.items ? Promise.resolve(films(s).map(film)) : chart(s).then(function (v) { return v[k]; })).then(function (l) {
-      return resolve(l, page, n).then(function (r) { if (s.items) r.posts = goodFilms(s, r.posts); return r; });
-    });
+    var c = shelfList(id, k), x = c.parts[page - 1];
+    if (x) return x.p;
+    x = c.parts[page - 1] = {};
+    x.p = (c.left ? Promise.resolve() : (c.s.items ? Promise.resolve(films(c.s).map(film)) : chart(c.s, true).then(function (v) { return v[k]; })).then(function (l) { c.left = l; }))
+      .then(function () { return nextPart(c, 0); })
+      .then(function (ps) { x.done = true; save(); return { posts: ps, pages: c.left.length ? page + 1 : page }; }, function (e) { c.parts.length = page - 1; throw e; });
+    return x.p;
   };
+  function nextPart(c, turn) {
+    var got = [], drop = [];
+    function give(it, p) { drop.push(it); if (p && !c.ids[p.id] && (!c.s.items || goodFilms(c.s, [p]).length)) { c.ids[p.id] = 1; got.push(p); } }
+    function trim() { c.left = c.left.filter(function (it) { return drop.indexOf(it) < 0; }); return got; }
+    c.left.forEach(function (it) {
+      if (got.length >= 42) return;
+      var f = open().found[it.t + '|' + it.y + '|' + (it.s ? 1 : 0)], p = (f && f.p) || pooled(it); if (p) give(it, p);
+    });
+    trim();
+    if (got.length || !c.left.length || turn > 3) return Promise.resolve(got);
+    if (!c.dry && pool(c.k).next <= POOL) return Promise.all([learn(c.k), learn(c.k)]).then(function () { c.dry = c.left.filter(pooled).length < 3; }, function () { c.dry = true; }).then(function () { return nextPart(c, turn + 1); });
+    var failed = null, ok = 0;
+    return Promise.all(c.left.slice(0, 6).map(function (it) { return match(it, true).then(function (p) { ok++; give(it, p); }, function (e) { failed = e; }); })).then(function () {
+      if (!ok) throw failed;
+      trim(); return got.length ? got : nextPart(c, turn + 1);
+    });
+  }
   function resolve(l, page, n) {
-    return Promise.all(l.slice((page - 1) * n, page * n).map(function (it) { return match(it, true); })).then(function (ps) { save(); return { posts: uniq(ps.filter(Boolean)), pages: Math.max(1, Math.ceil(l.length / n)) }; });
+    return Promise.all(l.slice((page - 1) * n, page * n).map(function (it) { return match(it, true); })).then(function (ps) {
+      // who was honoured and when, by title: a series often stands for several people
+      var notes = {}, at = (page - 1) * n;
+      ps.forEach(function (p, i) { var it = l[at + i]; if (p && it.p) (notes[p.id] = notes[p.id] || []).push(it.p + ' · ' + it.h); });
+      save(); return { notes: notes, posts: uniq(ps.filter(Boolean)), pages: Math.max(1, Math.ceil(l.length / n)) }; });
   }
 
   /* ---------- awards ---------- */
-  // an item is [title, year, IMDb number, year honoured, 1 when it won]
+  // an item is [title, year, IMDb number, year honoured, 1 when it won, who was honoured for it]
   // The bundled lists go up to the year below. Later winners and nominees are read from Wikipedia's award tables, one page at a time in the background.
   var KNOWN = 2025, extra = null;
+  function mains() { return N.catalogue.awards.filter(function (a) { return !a.sub; }); } // acting, directing and the like are read only when opened
   function news() { return extra || (extra = N.store.get('awardNews', null) || { awards: {}, studios: {} }); }
   function plain(h) { var d = document.createElement('textarea'); d.innerHTML = h.replace(/<sup[\s\S]*?<\/sup>/g, '').replace(/<[^>]+>/g, ''); return d.value.replace(/\s+/g, ' ').trim(); }
   // [title, 0, '', year honoured, won] for every row that names a title; `year` is given for a festival's own page
-  D._rows = function (h, year) {
+  // with `who`, the first cell of a row names the person; a second film of the same person shares that cell
+  D._rows = function (h, year, who) {
     var out = [];
     (year ? [h] : h.match(/<table[^>]*wikitable[\s\S]*?<\/table>/g) || []).forEach(function (t) {
-      var y = year || 0;
+      var y = year || 0, name = '', span = 0;
+      if (who && !/^year/i.test(plain((/<th[\s\S]*?<\/th>/.exec(t) || [''])[0]))) return; // tables of records
       t.split(year ? /<tr|<li/ : /<tr/).slice(1).forEach(function (r) {
         var i = /<i[ >][\s\S]*?<\/i>/.exec(r), before = i ? r.slice(0, i.index) : r, m = year ? null : /\b((?:19|20)\d\d)\b/.exec(plain('<' + before));
         if (m) y = Number(m[1]);
+        if (who) {
+          var cells = before.split('<td').slice(1); if (i) cells.pop();
+          cells = cells.filter(function (c) { return !/^(19|20)\d\d/.test(plain('<td' + c)); });
+          if (span > 0) span--; // the name of the row above also counts here
+          else if (cells.length) { name = plain('<td' + cells[0]).replace(/[\s‡†*§#^]+$/, ''); span = Number((/^[^>]*rowspan="?(\d+)/.exec(cells[0]) || [0, 1])[1]) - 1; }
+        }
         if (!i || !y) return;
-        var name = plain(i[0]);
-        if (name) out.push([name, 0, '', y, /background(-color)?:\s*#?(FAEB86|B0C4DE|EEDD82)/i.test(before) || i[0].indexOf('<b>') >= 0 || /<b>(?:(?!<\/b>)[\s\S])*$/.test(before) ? 1 : 0]);
+        var title = plain(i[0]);
+        if (title) out.push([title, 0, '', y, /background(-color)?:\s*#?(FAEB86|B0C4DE|EEDD82)/i.test(before) || i[0].indexOf('<b>') >= 0 || /<b>(?:(?!<\/b>)[\s\S])*$/.test(before) ? 1 : 0].concat(name ? [name] : []));
       });
     });
     return out;
@@ -381,7 +445,8 @@
   function readAward(a) {
     var always = !D.hasNominees(a) || a.id === 'cannes', y = new Date().getFullYear();
     return wiki(a.page).then(function (h) {
-      var l = D._rows(h).filter(function (x) { return x[3] >= KNOWN; }); if (always) l.forEach(function (x) { x[4] = 1; });
+      if (a.id === 'venice-director') h = h.split('id="Defunct')[0]; // older prizes of the same name
+      var l = D._rows(h, 0, a.who).filter(function (x) { return x[3] >= KNOWN; }); if (always) l.forEach(function (x) { x[4] = 1; });
       return a.id !== 'cannes' ? l : wiki(y + ' Cannes Film Festival').then(function (c) { return l.concat(D._rows(D._competition(c), y).map(function (x) { x[4] = 0; return x; })); }, function () { return l; });
     });
   }
@@ -395,9 +460,13 @@
   }
   // at most `n` old pages are read again each time Home loads
   function refreshNews(n) {
-    var x = news(), jobs = [];
-    N.catalogue.awards.forEach(function (a) { jobs.push(['awards', a, 7 * DAY, readAward]); });
+    var jobs = [];
+    mains().forEach(function (a) { jobs.push(['awards', a, 7 * DAY, readAward]); });
     studios().forEach(function (s) { jobs.push(['studios', s, 14 * DAY, readStudio]); });
+    return readNews(jobs, n);
+  }
+  function readNews(jobs, n) {
+    var x = news();
     return jobs.filter(function (j) { var o = x[j[0]][j[1].id]; return !o || Date.now() - o.t > j[2]; }).slice(0, n).reduce(function (pr, j) {
       return pr.then(whenIdle).then(function () { return j[3](j[1]); }).then(function (l) { x[j[0]][j[1].id] = { t: Date.now(), l: l }; merged = {}; N.store.set('awardNews', x); }, function () {});
     }, Promise.resolve());
@@ -408,10 +477,11 @@
     if (merged[a.id]) return merged[a.id];
     var o = news().awards[a.id], out = a.items.slice(), at = {}, norm = N.tmdb._norm;
     if (o && o.l.length) {
-      out.forEach(function (x, i) { if (x[3] >= KNOWN - 1) at[x[3] + norm(x[0])] = i; });
+      var key = function (x) { return x[3] + norm(x[0]) + norm(x[5] || ''); };
+      out.forEach(function (x, i) { if (x[3] >= KNOWN - 1) at[key(x)] = i; });
       o.l.forEach(function (x) {
-        var k = x[3] + norm(x[0]), i = at[k];
-        if (i === undefined) { at[k] = out.length; out.push([x[0], a.kind === 'movie' ? x[3] : 0, '', x[3], x[4]]); }
+        var k = key(x), i = at[k];
+        if (i === undefined) { at[k] = out.length; out.push([x[0], a.kind === 'movie' ? x[3] : 0, '', x[3], x[4], x[5]]); }
         else if (x[4] && !out[i][4]) { out[i] = out[i].slice(); out[i][4] = 1; }
       });
       out = out.map(function (x, i) { return [x, i]; }).sort(function (p, q) { return q[0][3] - p[0][3] || q[0][4] - p[0][4] || p[1] - q[1]; }).map(function (p) { return p[0]; });
@@ -421,20 +491,24 @@
   function films(s) { var o = news().studios[s.id]; return ((o && o.l) || []).concat(s.items); }
   // a new film counts once viewers rate it well; the bundled ones already passed
   function goodFilms(s, ps) { var o = news().studios[s.id], bare = {}; ((o && o.l) || []).forEach(function (x) { bare[N.tmdb._norm(x[0])] = 1; }); return ps.filter(function (p) { return !p || !bare[N.tmdb._norm(N.tmdb._stripYear((p.title && p.title.english) || ''))] || imdb(p).s >= 6.8; }); }
-  function entry(a) { return function (x) { return { t: x[0], y: x[1], s: a.kind === 'series', i: x[2], h: x[3], w: x[4] }; }; }
+  function entry(a) { return function (x) { return { t: x[0], y: x[1], s: a.kind === 'series', i: x[2], h: x[3], w: x[4], p: x[5] }; }; }
   function award(id) { return N.catalogue.awards.filter(function (a) { return a.id === id; })[0]; }
   function won(x) { return x.w; }
   D.awardName = function (a) { return N.lang === 'fa' ? a.fa : a.en; };
   D.award = award;
-  D.hasNominees = function (a) { return a.id !== 'venice' && a.id !== 'berlin'; };
+  D.hasNominees = function (a) { return !a.wins; };
+  // a ceremony and its awards, the main one first
+  D.ceremony = function (a) { return N.catalogue.ceremonies.filter(function (c) { return c.id === a['in']; })[0]; };
+  D.ceremonies = function () { return N.catalogue.ceremonies.map(function (c) { return { name: D.awardName(c), awards: N.catalogue.awards.filter(function (a) { return a['in'] === c.id; }) }; }); };
+  D.category = function (a) { return N.lang === 'fa' ? a.catFa : a.cat; };
   D.awardYears = function () {
-    var ys = {}; N.catalogue.awards.forEach(function (a) { if (D.hasNominees(a)) entries(a).forEach(function (x) { if (!x[4]) ys[x[3]] = (ys[x[3]] || 0) + 1; }); });
+    var ys = {}; mains().forEach(function (a) { if (D.hasNominees(a)) entries(a).forEach(function (x) { if (!x[4]) ys[x[3]] = (ys[x[3]] || 0) + 1; }); });
     return Object.keys(ys).filter(function (y) { return y >= 1990 && ys[y] >= 8; }).map(Number).sort(function (x, y) { return y - x; });
   };
   // everything nominated in one year, winners first; each title once
   function nominees(year) {
     var at = {}, out = [];
-    N.catalogue.awards.forEach(function (a) { entries(a).map(entry(a)).forEach(function (x) {
+    mains().forEach(function (a) { entries(a).map(entry(a)).forEach(function (x) {
       if (x.h !== year) return;
       var k = N.tmdb._norm(x.t) + (x.s ? '|s' : ''), o = at[k];
       if (o) { o.w = o.w || x.w; o.i = o.i || x.i; o.n++; return; }
@@ -445,7 +519,8 @@
   // one page of an award, or of a year across all awards
   D.awardPage = function (o, tab, page) {
     var a = o.id && award(o.id), l = a ? entries(a).map(entry(a)) : nominees(Number(o.year));
-    return resolve(tab === 'winners' ? l.filter(won) : l, page, 14);
+    if (a && a.sub && page === 1) readNews([['awards', a, 7 * DAY, readAward]], 1); // for the next time it is opened
+    return resolve(tab === 'winners' ? l.filter(won) : l, page, 7);
   };
   // another year every day, in an order that visits all of them
   function yearOfDay() { var ys = D.awardYears(), r = Math.floor(local() / ys.length); return ys.sort(function (x, y) { return rnd('y' + x, r) - rnd('y' + y, r); })[local() % ys.length]; }
@@ -460,7 +535,7 @@
   }
   // the Oscars every week, then one more film award and one series award by turns
   function awards() {
-    return [award('oscar-picture')].concat(['movie', 'series'].map(function (k) { var l = N.catalogue.awards.filter(function (a) { return a.kind === k && a.id !== 'oscar-picture'; }); return l[weekNow() % l.length]; }));
+    return [award('oscar-picture')].concat(['movie', 'series'].map(function (k) { var l = mains().filter(function (a) { return a.kind === k && a.id !== 'oscar-picture'; }); return l[weekNow() % l.length]; }));
   }
   function winners(a) {
     var l = entries(a).map(entry(a)).filter(won), n = 24, start = weekNow() * n, items = [];

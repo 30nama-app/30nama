@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
 import android.view.View
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.Media
@@ -14,7 +15,7 @@ import kotlin.math.abs
 import kotlin.math.max
 
 /** The second player, for files whose picture or sound the device itself cannot decode. */
-class VlcEngine(context: Context) : MediaEngine {
+class VlcEngine(private val context: Context) : MediaEngine {
     companion object {
         private var shared: LibVLC? = null
         /** One copy of VLC serves the whole app; starting it takes a while. */
@@ -28,6 +29,7 @@ class VlcEngine(context: Context) : MediaEngine {
     private val layout = VLCVideoLayout(context).apply { isFocusable = false; setBackgroundColor(android.graphics.Color.BLACK) }
     override val view: View get() = layout
     private var player: MediaPlayer? = null
+    private var ahead: ReadAhead? = null
     private var generation = 0
     private var lastDuration = 0.0
     private var lastPosition = 0.0
@@ -54,7 +56,7 @@ class VlcEngine(context: Context) : MediaEngine {
     override val time: Double
         get() {
             sample()
-            return seekTarget ?: if (ended && lastDuration > 0) lastDuration else lastPosition
+            return (seekTarget ?: if (ended && lastDuration > 0) lastDuration else lastPosition).also { if (started) ahead?.update(it, duration) }
         }
     override val duration: Double
         get() {
@@ -62,7 +64,7 @@ class VlcEngine(context: Context) : MediaEngine {
             if (length > 0) lastDuration = length / 1000.0
             return lastDuration
         }
-    override val buffered get() = lastPosition
+    override val buffered get() = max(lastPosition, if (started) ahead?.ready(duration) ?: 0.0 else 0.0)
     /** VLC can keep reporting its "buffering" state while the picture is moving, so this means that its clock stopped. */
     override val buffering: Boolean
         get() {
@@ -83,8 +85,26 @@ class VlcEngine(context: Context) : MediaEngine {
     override val selectedAudio get() = player?.audioTrack?.toString().orEmpty()
 
     override suspend fun load(request: MediaRequest, position: Double) {
+        if (ahead?.broken == true) ReadAhead.misses++
         stop()
         val current = ++generation
+        if (!request.hls && !request.local) {
+            val film = ReadAhead.open(context, request.url)
+            val address = film?.serve()
+            if (current != generation) { film?.stop(); throw MediaFailure("Replaced") }
+            if (address == null) film?.stop() else {
+                ahead = film
+                try { return open(request, address, position, 30_000, current) } catch (problem: Exception) {
+                    if (current != generation || problem is CancellationException) throw problem
+                    ReadAhead.misses++
+                    stop()
+                    generation = current
+                }
+            }
+        }
+        open(request, request.url, position, 45_000, current)
+    }
+    private suspend fun open(request: MediaRequest, address: String, position: Double, limit: Long, current: Int) {
         started = false
         stopped = false
         broken = false
@@ -98,7 +118,7 @@ class VlcEngine(context: Context) : MediaEngine {
         // The surface must be on the screen before VLC can draw.
         for (turn in 0 until 60) { if (layout.isAttachedToWindow && layout.width > 0) break; delay(50) }
         if (current != generation) throw MediaFailure("Replaced")
-        val media = Media(library, Uri.parse(request.url))
+        val media = Media(library, Uri.parse(address))
         media.setHWDecoderEnabled(true, false)
         if (request.local) media.addOption(":file-caching=300") else {
             media.addOption(":network-caching=3000")
@@ -124,7 +144,7 @@ class VlcEngine(context: Context) : MediaEngine {
         player.media = media
         media.release()
         player.play()
-        val deadline = now() + 45_000
+        val deadline = now() + limit
         while (now() < deadline) {
             delay(100)
             if (current != generation) throw MediaFailure("Replaced")
@@ -173,6 +193,8 @@ class VlcEngine(context: Context) : MediaEngine {
         started = false
         shouldPlay = false
         seekTarget = null
+        ahead?.stop()
+        ahead = null
         val old = player ?: return
         player = null
         old.setEventListener(null)

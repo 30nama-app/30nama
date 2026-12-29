@@ -11,27 +11,39 @@ struct Catalogue: Decodable {
         struct Item: Codable, Hashable {
             /// `honored` is the award's own year: the film year for the Oscars, the festival year for Cannes.
             var title: String, year: Int, imdb: String, honored: Int, won: Bool
-            init(title: String, year: Int, imdb: String, honored: Int, won: Bool) {
-                self.title = title; self.year = year; self.imdb = imdb; self.honored = honored; self.won = won
+            /// Who was honored for it: an actor or a director.
+            var person: String?
+            init(title: String, year: Int, imdb: String, honored: Int, won: Bool, person: String? = nil) {
+                self.title = title; self.year = year; self.imdb = imdb; self.honored = honored; self.won = won; self.person = person
             }
             init(from decoder: Decoder) throws {
                 var values = try decoder.unkeyedContainer()
                 title = try values.decode(String.self); year = try values.decode(Int.self); imdb = try values.decode(String.self)
                 honored = try values.decode(Int.self); won = try values.decode(Int.self) == 1
+                person = values.isAtEnd ? nil : try values.decode(String.self)
             }
             func encode(to encoder: Encoder) throws {
                 var values = encoder.unkeyedContainer()
                 try values.encode(title); try values.encode(year); try values.encode(imdb); try values.encode(honored); try values.encode(won ? 1 : 0)
+                if let person { try values.encode(person) }
             }
         }
+        private enum CodingKeys: String, CodingKey { case id, en, fa, kind, page, items, ceremony = "in", cat, catFa, sub, who, wins }
         let id: String, en: String, fa: String, kind: String, page: String
         let items: [Item]
+        /// Where it is given, and its name there.
+        let ceremony: String, cat: String, catFa: String
+        private let sub: Int?, who: Int?, wins: Int?
+        /// The best films and series. Acting, directing and the like are read again only when they are opened.
+        var main: Bool { sub == nil }
+        var personal: Bool { who != nil }
         var series: Bool { kind == "series" }
-        /// Venice and Berlin are listed with their winners only.
-        var hasNominees: Bool { id != "venice" && id != "berlin" }
+        /// Festivals are listed with their winners only.
+        var hasNominees: Bool { wins == nil }
         static func == (a: Self, b: Self) -> Bool { a.id == b.id }
         func hash(into hasher: inout Hasher) { hasher.combine(id) }
     }
+    struct Ceremony: Decodable, Hashable, Identifiable { let id: String, en: String, fa: String }
     /// A streaming service (with its JustWatch code) or a film studio (with its best films).
     struct Shelf: Decodable, Hashable, Identifiable {
         struct Film: Codable, Hashable {
@@ -49,13 +61,15 @@ struct Catalogue: Decodable {
         let id: String, en: String, fa: String
         let pack: String?, items: [Film]?, codes: [String]?
     }
-    let themes: [Theme], awards: [Award], services: [Shelf], studios: [Shelf]
+    let themes: [Theme], ceremonies: [Ceremony], awards: [Award], services: [Shelf], studios: [Shelf]
+    var mainAwards: [Award] { awards.filter(\.main) }
+    func awards(_ ceremony: String) -> [Award] { awards.filter { $0.ceremony == ceremony } }
     static let shared: Catalogue = {
         guard let url = Bundle.main.url(forResource: "Catalogue", withExtension: "json"), let data = try? Data(contentsOf: url),
               let value = try? JSONDecoder().decode(Catalogue.self, from: data) else { return Catalogue() }
         return value
     }()
-    private init() { themes = []; awards = []; services = []; studios = [] }
+    private init() { themes = []; ceremonies = []; awards = []; services = []; studios = [] }
 }
 
 /// One filtered 30nama list.
@@ -308,7 +322,7 @@ final class Discover: ObservableObject {
 
     /// One title by name, checked against its IMDb number when both sides have one.
     private func find(_ title: String, year: Int, series: Bool, imdb: String = "", now: Bool = false, _ store: AppStore) async throws -> Post? {
-        let key = "\(title)|\(year)|\(series)"
+        let key = Self.key(title, year, series)
         if let known = cache.found[key], known.post != nil || Date().timeIntervalSince(known.date) < 2 * day { return known.post }
         try Task.checkCancellation()
         let posts = try await store.request("search", ["query": title, "streamonly": "false", "page": "1"], background: !now).posts
@@ -326,6 +340,7 @@ final class Discover: ObservableObject {
         cache.found[key] = Found(date: Date(), post: match)
         return match
     }
+    private static func key(_ title: String, _ year: Int, _ series: Bool) -> String { "\(title)|\(year)|\(series)" }
     nonisolated static func plain(_ text: String) -> String {
         text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: Locale(identifier: "en")).lowercased()
             .replacingOccurrences(of: "&", with: " and ").components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
@@ -368,11 +383,15 @@ final class Discover: ObservableObject {
     private static var charts: [String: (date: Date, chart: Chart)] = [:]
 
     /// Well-rated titles trending on a service in the US, from JustWatch's public list. No account detail is sent.
-    private static func chart(_ service: Catalogue.Shelf) async throws -> Chart {
-        if let known = charts[service.id], Date().timeIntervalSince(known.date) < 21600 { return known.chart }
+    /// `all`: up to 300 of each kind for the service's own screen, otherwise the first 60 for Home.
+    private static func chart(_ service: Catalogue.Shelf, all: Bool = false) async throws -> Chart {
+        let key = service.id + (all ? ":all" : ""), starts = all ? [0, 100, 200] : [0]
+        if let known = charts[key], Date().timeIntervalSince(known.date) < 21600 { return known.chart }
         guard let url = URL(string: "https://apis.justwatch.com/graphql"), let pack = service.pack else { throw URLError(.badURL) }
         func list(_ name: String) -> String {
-            name + ":popularTitles(country:US,filter:$" + name + ",first:60,sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}"
+            starts.map {
+                "\(name)\($0):popularTitles(country:US,filter:$\(name),first:\(all ? 100 : 60),offset:\($0),sortBy:TRENDING){edges{node{content(country:US,language:en){title originalReleaseYear externalIds{imdbId} scoring{imdbVotes}}}}}"
+            }.joined(separator: " ")
         }
         func filter(_ type: String) -> [String: Any] { ["packages": [pack], "objectTypes": [type], "imdbScore": ["min": 7]] }
         var request = URLRequest(url: url, timeoutInterval: 15)
@@ -385,17 +404,54 @@ final class Discover: ObservableObject {
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let value = try JSONDecoder().decode(JSONValue.self, from: data)["data"]
         func titles(_ name: String) -> [Listed] {
-            value[name]["edges"].array.map { $0["node"]["content"] }
+            var seen = Set<Listed>()
+            return starts.flatMap { value["\(name)\($0)"]["edges"].array }.map { $0["node"]["content"] }
                 .filter { !$0["title"].text.isEmpty && $0["scoring"]["imdbVotes"].double >= 3000 } // a high score from a handful of votes says nothing
                 .map { Listed(title: $0["title"].text, year: $0["originalReleaseYear"].int, series: name == "series", imdb: $0["externalIds"]["imdbId"].text) }
+                .filter { seen.insert($0).inserted }
         }
         let chart = (series: titles("series"), movies: titles("movie"))
         guard !chart.series.isEmpty || !chart.movies.isEmpty else { throw URLError(.cannotParseResponse) }
-        charts[service.id] = (Date(), chart)
+        charts[key] = (Date(), chart)
         return chart
+    }
+
+    /// A list from outside names hundreds of titles, and searching 30nama finds one title per request. So its most saved
+    /// well-rated titles are read first, a whole page per request, and only what they lack is searched by name. In memory only.
+    private final class Pool {
+        let date = Date()
+        var next = 1, ids: [String: Post] = [:], names: [String: [Post]] = [:]
+    }
+    private var pools: [String: Pool] = [:]
+    private let poolPages = 12
+    private func pool(series: Bool) -> Pool {
+        let key = language + (series ? ":series" : ":movie")
+        if let known = pools[key], Date().timeIntervalSince(known.date) < 21600 { return known }
+        let new = Pool()
+        pools[key] = new
+        return new
+    }
+    private func learn(series: Bool, _ store: AppStore) async throws {
+        let pool = pool(series: series), number = pool.next
+        pool.next += 1
+        let posts = try await TitleQuery(kind: series ? "series" : "movie", score: 7).run(store, page: number)
+        if posts.isEmpty { pool.next = poolPages + 1 }
+        for post in posts {
+            if let id = post.imdbID { pool.ids[id] = post }
+            pool.names[Self.plain(post.bareTitle), default: []].append(post)
+        }
+    }
+    private func pooled(_ item: Listed) -> Post? {
+        let pool = pool(series: item.series)
+        if !item.imdb.isEmpty, let post = pool.ids[item.imdb] { return post }
+        return pool.names[Self.plain(item.title)]?.first {
+            let year = Int($0.year.prefix(4)) ?? 0
+            return ($0.imdbID == nil || item.imdb.isEmpty) && year > 0 && item.year > 0 && abs(year - item.year) <= 1
+        }
     }
     /// By the listed name, then by the English name (JustWatch lists some anime under the Japanese one).
     private func match(_ item: Listed, now: Bool = false, _ store: AppStore) async throws -> Post? {
+        if let known = pooled(item) { return known }
         if let post = try await find(item.title, year: item.year, series: item.series, imdb: item.imdb, now: now, store) { return post }
         guard !item.imdb.isEmpty, let url = URL(string: "https://v3-cinemeta.strem.io/meta/\(item.series ? "series" : "movie")/\(item.imdb).json"),
               let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10)),
@@ -430,18 +486,72 @@ final class Discover: ObservableObject {
         let films = Self.listed(studio).prefix(min(new, 12)) + (0..<min(size, all.count)).map { all[(start + $0) % all.count] }
         return good(studio, try await match(Array(films), limit: 34, store))
     }
-    /// One page of a service or studio for its own screen.
+    private final class ShelfList {
+        let date = Date()
+        var left: [Listed], ids = Set<String>(), dry = false, parts: [[Post]] = []
+        init(_ items: [Listed]) { left = items }
+    }
+    private var shelves: [String: ShelfList] = [:]
+    /// The next part of a service or studio for its own screen, given as soon as anything is found; the screen asks on until it is full.
     func page(_ shelf: Catalogue.Shelf, series: Bool, number: Int, _ store: AppStore) async throws -> (posts: [Post], more: Bool) {
         open(store)
-        let all: [Listed], size = 12
-        if shelf.items != nil { all = Self.listed(shelf) } else {
-            let chart = try await Self.chart(shelf)
-            all = series ? chart.series : chart.movies
+        let key = "\(language):\(shelf.id):\(series)"
+        let list: ShelfList
+        if let known = shelves[key], Date().timeIntervalSince(known.date) < 21600, number <= known.parts.count { list = known } else {
+            if shelf.items != nil { list = ShelfList(Self.listed(shelf)) } else {
+                let chart = try await Self.chart(shelf, all: true)
+                list = ShelfList(series ? chart.series : chart.movies)
+            }
+            shelves[key] = list
         }
-        let result = try await resolve(all, number: number, size: size, store)
-        return (shelf.items == nil ? result.posts : good(shelf, result.posts), result.more)
+        if !list.parts.indices.contains(number) {
+            let posts = try await nextPart(list, shelf, series: shelf.items == nil && series, store)
+            list.parts.append(posts)
+            save()
+            return (posts, !list.left.isEmpty)
+        }
+        return (list.parts[number], number + 1 < list.parts.count || !list.left.isEmpty)
     }
-    private func resolve(_ all: [Listed], number: Int, size: Int, _ store: AppStore) async throws -> (posts: [Post], more: Bool) {
+    private func nextPart(_ list: ShelfList, _ shelf: Catalogue.Shelf, series: Bool, _ store: AppStore) async throws -> [Post] {
+        func give(_ found: [(item: Listed, post: Post?)]) -> [Post] {
+            let done = Set(found.map(\.item))
+            list.left.removeAll { done.contains($0) }
+            let posts = found.compactMap(\.post)
+            return (shelf.items == nil ? posts : good(shelf, posts)).filter { list.ids.insert($0.id).inserted }
+        }
+        for _ in 0..<4 {
+            let known = list.left.lazy.compactMap { item in (self.cache.found[Self.key(item.title, item.year, item.series)]?.post ?? self.pooled(item)).map { (item: item, post: Optional($0)) } }
+            let ready = give(Array(known.prefix(42)))
+            if !ready.isEmpty || list.left.isEmpty { return ready }
+            if !list.dry && pool(series: series).next <= poolPages {
+                do {
+                    async let first: Void = learn(series: series, store)
+                    async let second: Void = learn(series: series, store)
+                    _ = try await (first, second)
+                    list.dry = list.left.filter { pooled($0) != nil }.count < 3
+                } catch is CancellationError { throw CancellationError() } catch { list.dry = true }
+                try Task.checkCancellation()
+                continue
+            }
+            var found: [(item: Listed, post: Post?)] = [], failure: Error?
+            await withTaskGroup(of: (Listed, Result<Post?, Error>).self) { group in
+                for item in list.left.prefix(6) {
+                    group.addTask { @MainActor in
+                        do { return (item, .success(try await self.match(item, now: true, store))) } catch { return (item, .failure(error)) }
+                    }
+                }
+                for await (item, result) in group {
+                    switch result { case .success(let post): found.append((item, post)); case .failure(let error): failure = error }
+                }
+            }
+            try Task.checkCancellation()
+            if found.isEmpty, let failure { throw failure }
+            let posts = give(found)
+            if !posts.isEmpty { return posts }
+        }
+        return []
+    }
+    private func resolve(_ all: [Listed], number: Int, size: Int, _ store: AppStore) async throws -> [(index: Int, post: Post)] {
         let items = Array(all.dropFirst(number * size).prefix(size))
         var found: [Int: Post] = [:]
         try await withThrowingTaskGroup(of: (Int, Post?).self) { group in
@@ -451,20 +561,24 @@ final class Discover: ObservableObject {
             for try await (index, post) in group { found[index] = post }
         }
         save()
-        return (items.indices.compactMap { found[$0] }, all.count > (number + 1) * size)
+        return items.indices.compactMap { index in found[index].map { (index, $0) } }
     }
     /// One page of award winners or nominees.
-    func page(_ query: AwardQuery, number: Int, _ store: AppStore) async throws -> (posts: [Post], more: Bool) {
+    func page(_ query: AwardQuery, number: Int, _ store: AppStore) async throws -> (posts: [Post], people: [String: [String]], more: Bool) {
         open(store)
-        let result = try await resolve(News.shared.titles(query).map(Self.listed), number: number, size: 12, store)
-        return (result.posts.filter { query.matches($0) }, result.more)
+        let all = News.shared.titles(query), size = 6
+        let found = try await resolve(all.map(Self.listed), number: number, size: size, store)
+        // Who was honored and when, by title: a series often stands for several people.
+        var people: [String: [String]] = [:]
+        for (index, post) in found { if let person = all[number * size + index].person { people[post.id, default: []].append("\(person) · \(all[number * size + index].honored)") } }
+        return (found.map(\.post).filter { query.matches($0) }, people, all.count > (number + 1) * size)
     }
 
     // MARK: Awards
 
     /// The Oscars every week, then one more film award and one series award by turns.
     private var awards: [Catalogue.Award] {
-        let all = Catalogue.shared.awards
+        let all = Catalogue.shared.mainAwards
         return all.filter { $0.id == "oscar-picture" } + ["movie", "series"].compactMap { kind in
             let list = all.filter { $0.kind == kind && $0.id != "oscar-picture" }
             return list.isEmpty ? nil : list[Week.current % list.count]

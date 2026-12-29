@@ -28,7 +28,8 @@ The app now has both AVPlayer and MobileVLCKit 3.7.5. The framework is fetched b
 Playback behavior since 1.2.0:
 
 - VLC may report "buffering" during normal playback, so the indicator follows the playback clock instead. An early end of file is treated as a dropped connection and reopened at the same position.
-- VLC opens at the resume point (`start-time`), reads up to 64 MB ahead and avoids reselecting the current audio track or speed.
+- VLC opens at the resume point (`start-time`) and avoids reselecting the current audio track or speed.
+- **Downloading ahead:** by themselves both players keep only seconds of a large file and stop while paused. For direct files `ReadAhead.swift` downloads ahead over three connections, also while paused, and both players read from a small server inside the app that only this device can reach. The rules are the same as on the TV: five minutes of the film, one minute for the first 20 seconds after a jump. Memory is the limit for very large files: a third of what the app may use, 1 GB at most. An 81 GB film gets a minute or more. Everything stays in memory and is gone when the player closes. If the helper cannot open a file, the player opens it directly, and after two failures it does so until the app restarts. AirPlay always opens files directly, because the television fetches them itself. In the background it stops unless the film plays on in Picture in Picture.
 - Provider links fetched within five minutes are reused. Failed links are refreshed once automatically. The embedded-episode check runs while the file opens.
 - At equal resolution, a fixed native stream ranks above a source that needs VLC.
 - A missing stream or download list is a normal provider answer; only a failed request marks sources as partial, shown in Quality.

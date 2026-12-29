@@ -69,6 +69,7 @@ struct PosterCard: View {
     var onRemove: ((Post) -> Void)? = nil
     /// Your own lists (My List, Continue Watching) are never dimmed.
     var own = false
+    var note: String? = nil
     /// The word shows for a moment after marking; the eye stays.
     @State private var wording = false
     var body: some View {
@@ -127,6 +128,7 @@ struct PosterCard: View {
                 }.clipShape(RoundedRectangle(cornerRadius: 10))
                 Text(post.title.value(store.fa)).font(.subheadline.weight(.medium)).lineLimit(2)
                     .foregroundStyle(hidden == nil ? .primary : .secondary)
+                if let note { Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
             }
         }.buttonStyle(.plain)
         .accessibilityLabel(post.title.value(store.fa))
@@ -137,9 +139,11 @@ struct PosterCard: View {
 struct PosterGrid: View {
     let posts: [Post]
     var own = false
+    /// Lines under the title, by title.
+    var notes: [String: [String]] = [:]
     var body: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 112, maximum: 190), spacing: 14, alignment: .top)], alignment: .leading, spacing: 20) {
-            ForEach(posts, id: \.id) { PosterCard(post: $0, own: own) }
+            ForEach(posts, id: \.id) { PosterCard(post: $0, own: own, note: notes[$0.id]?.joined(separator: "\n")) }
         }.padding(.horizontal, 16)
     }
 }

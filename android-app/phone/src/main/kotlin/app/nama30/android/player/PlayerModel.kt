@@ -64,6 +64,9 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         private set
     var actualHeight by mutableIntStateOf(0)
         private set
+    /** The second up to which the film is downloaded. */
+    var buffered by mutableDoubleStateOf(0.0)
+        private set
     var actualWidth = 0
         private set
     var loading by mutableStateOf(true)
@@ -195,6 +198,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         problem = null
         loading = true
         elapsed = position
+        buffered = 0.0
         pendingPosition = position
         duration = 0.0
         ended = false
@@ -500,7 +504,8 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         actualHeight = engine.height
         actualWidth = engine.width
         waiting = !paused && engine.buffering
-        if (++ticks % 8 == 0) {
+        if (++ticks % 4 == 0) engine.buffered.let { if (abs(it - buffered) >= 1) buffered = it }
+        if (ticks % 8 == 0) {
             if (audioTracks != engine.audio) audioTracks = engine.audio
             activeAudio = engine.selectedAudio
             if (embeddedTracks != engine.subtitles) embeddedTracks = engine.subtitles

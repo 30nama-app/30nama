@@ -1382,7 +1382,7 @@
         var g = el('div', 'cats more'); box.appendChild(g);
         x[1].forEach(function (s) { g.appendChild(ui.pill(N.discover.shelfName(s.id), function () { N.go('shelf', { id: s.id }); }, false)); });
       });
-      [['awards', N.catalogue.awards.map(function (a) { return [N.discover.awardName(a), { id: a.id }]; })], ['awardYears', N.discover.awardYears().map(function (y) { return [String(y), { year: y }]; })]].forEach(function (x) {
+      [['awards', N.discover.ceremonies().map(function (c) { return [c.name, { id: c.awards[0].id }]; })], ['awardYears', N.discover.awardYears().map(function (y) { return [String(y), { year: y }]; })]].forEach(function (x) {
         box.appendChild(el('div', 'sec-h', N.t(x[0])));
         var g = el('div', 'cats more'); box.appendChild(g);
         x[1].forEach(function (s) { g.appendChild(ui.pill(s[0], function () { N.go('award', s[1]); }, false)); });
@@ -1399,47 +1399,66 @@
         c.onfocus2 = function () { tWin.run(i); };
         tiles.appendChild(c); all.push(c); if (i < 8) ui.load(c);
       });
-      N.nav.focus(cats.firstChild, true);
+      var back = restore && box.querySelectorAll('.pill,.card')[restore.at];
+      if (back) instant(root, function () { N.nav.focus(back); }); else N.nav.focus(cats.firstChild, true);
     }
     N.api.cached('menu', {}, N.api.P.menu).then(show).catch(function (e) { if (!dead) errorView(root, e, function () { N.go('archive', {}, { replace: true }); }); });
-    return { destroy: function () { dead = true; if (tWin) tWin.off(); } };
+    return {
+      destroy: function () { dead = true; if (tWin) tWin.off(); },
+      focusState: function () { return { at: [].indexOf.call(box.querySelectorAll('.pill,.card'), N.nav.cur) }; }
+    };
   };
 
   var SORTS = [['date', 'newest'], ['favorite', 'popular'], ['update', 'updated']];
+  function AND() { return N.lang === 'fa' ? '، ' : ', '; }
   function pagedGrid(root, o, restore) {
-    var dead = false, page = 1, pages = 1, loading = false, total = 0, cells = [], skels = [], tab = (restore && restore.tab) || o.tabs[0][0], wantIdx = restore && restore.idx || 0, restoring = !!(restore && restore.idx > 0), gen = 0, COLS = 7;
+    var dead = false, page = 1, pages = 1, loading = false, total = 0, goal = 0, cells = [], skels = [], tab = (restore && restore.tab) || o.tabs[0][0], pick = (restore && restore.pick) || o.pick, picks = null, notes = {}, wantIdx = restore && restore.idx || 0, restoring = !!(restore && restore.idx > 0), gen = 0, COLS = 7;
     root.classList.add('archive', 'gridpage'); N.stage.dim(0.72);
     var box = el('div', 'arch'); root.appendChild(box);
     var head = el('div', 'head ah'); head.textContent = o.title(); var cnt = el('small', 'tab', ''); head.appendChild(cnt); box.appendChild(head);
     var sorts = el('div', 'sorts head'); box.appendChild(sorts);
     var grid = el('div', 'ggrid'); box.appendChild(grid);
+    if (o.picks) {
+      picks = el('div', 'cats picks head'); box.insertBefore(picks, sorts);
+      o.picks.forEach(function (x) { var p = ui.pill(x[1], function () { if (pick === x[0]) return; pick = x[0]; if (one()) tab = o.tabs[0][0]; paint(); reset(); }, pick === x[0]); p._k = x[0]; picks.appendChild(p); });
+      grid.style.top = (picks.offsetTop + picks.offsetHeight + 24) + 'px';
+    }
     box.reveal = function (e) { var ty = ui.vscroll(box, e._cell || e, 260); box.classList.toggle('scrolled', ty < 0); };
     o.tabs.forEach(function (s) {
       var p = ui.pill(N.t(s[1]), function () { if (tab === s[0]) return; tab = s[0]; paint(); reset(); }, tab === s[0]); p._k = s[0]; sorts.appendChild(p);
-      p.onnav = function (dir) { if (dir === 'down') return cells[0] ? cells[0].card : true; if (dir === 'up') return true; return false; };
+      p.onnav = function (dir) { if (dir === 'down') return picks ? cur(picks, pick) : cells[0] ? cells[0].card : true; if (dir === 'up') return true; return false; };
     });
     if (o.extra) { var xp = ui.pill(o.extra[0], o.extra[1], false); xp.onnav = sorts.firstChild.onnav; sorts.appendChild(xp); }
     var gWin = deferWin(function (row) { for (var k = Math.max(0, (row - 1) * COLS); k < Math.min(cells.length, (row + 3) * COLS); k++) ui.load(cells[k].card); });
-    function paint() { for (var i = 0; i < sorts.children.length; i++) sorts.children[i].classList.toggle('cur', sorts.children[i]._k === tab); }
+    function cur(row, k) { for (var i = 0; i < row.children.length; i++) if (row.children[i]._k === k) return row.children[i]; return row.firstChild; }
+    function one() { return o.one && o.one(pick); } // this pick has only the first tab
+    function paint() {
+      for (var i = 0; i < sorts.children.length; i++) { sorts.children[i].classList.toggle('cur', sorts.children[i]._k === tab); sorts.children[i].style.display = i && one() ? 'none' : ''; }
+      for (i = 0; picks && i < picks.children.length; i++) picks.children[i].classList.toggle('cur', picks.children[i]._k === pick);
+    }
     function addSkels(n) { for (var i = 0; i < n; i++) { var c = el('div', 'gcell'); c.appendChild(ui.skelCard('grid')); skels.push(c); grid.appendChild(c); } }
     function clearSkels() { skels.forEach(function (s) { if (s.parentNode) s.parentNode.removeChild(s); }); skels = []; }
     function reset() {
-      gen++; loading = false; page = 1; pages = 1; cells = []; grid.innerHTML = ''; skels = []; box.style.transition = 'none'; box._ty = null; box.style.transform = ''; void box.offsetWidth; box.style.transition = ''; box.classList.remove('scrolled');
-      wantIdx = 0; restoring = false; load();
+      gen++; loading = false; page = 1; pages = 1; cells = []; notes = {}; grid.innerHTML = ''; skels = []; box.style.transition = 'none'; box._ty = null; box.style.transform = ''; void box.offsetWidth; box.style.transition = ''; box.classList.remove('scrolled');
+      wantIdx = 0; restoring = false; goal = 0; load();
     }
     function load() {
-      if (loading) return; loading = true; var my = gen; if (!(o.hot && o.hot(tab, page))) addSkels(page === 1 ? 14 : 7); // cached pages draw without a skeleton flash
-      o.fetch(tab, page).then(function (r) {
+      if (loading) return; loading = true; if (o.fill && goal <= cells.length) goal = cells.length + o.fill;
+      var my = gen; if (!(o.hot && o.hot(tab, page))) addSkels(cells.length ? 7 : 14); // cached pages draw without a skeleton flash
+      o.fetch(tab, page, pick).then(function (r) {
         if (dead || my !== gen) return;
         loading = false; clearSkels();
         var first = cells.length === 0;
         total = r.total === undefined ? total : r.total; pages = r.pages || 1; cnt.textContent = total ? Number(total).toLocaleString('en-US') + ' ' + N.t('results') : '';
         (r.posts || []).forEach(function (p) {
+          var note = r.notes && r.notes[p.id], had = notes[p.id];
+          if (had) { if (note) had.textContent += AND() + note.join(AND()); return; } // the same title again, for somebody else
           var cell = ui.cell(p, { own: o.own }), idx = cells.length, c = cell.card;
+          if (note) { notes[p.id] = el('div', 'gn', note.join(AND())); cell.classList.add('noted'); cell.appendChild(notes[p.id]); }
           c.onclick = function () { N.go('details', { id: p.id }); };
           c.onnav = function (dir) {
             return ui.gridNav(cells.map(function (it) { return it.card; }), idx, COLS, dir, function (edge) {
-              if (edge === 'up') return sorts.firstChild;
+              if (edge === 'up') return picks ? cur(picks, pick) : sorts.firstChild;
               if ((edge === 'left' || edge === 'right') && ui.step(edge) < 0) N.rail.enter();
               return true;
             });
@@ -1452,7 +1471,7 @@
           };
           cells.push(cell); grid.appendChild(cell);
         });
-        if (first && !cells.length && o.empty) {
+        if (first && !cells.length && o.empty && page >= pages) {
           var empty = el('div', 'list-empty'); empty.appendChild(el('div', 'm', N.t(o.empty[tab])));
           if (!o.noHint && tab !== 'history' && tab !== 'watched') empty.appendChild(el('div', 'hint', N.t('emptyHint'))); grid.appendChild(empty);
         }
@@ -1462,12 +1481,13 @@
           if (wantIdx < cells.length) { restoring = false; instant(root, function () { N.nav.focus(cells[wantIdx].card); }); }
           else if (page < pages) { page++; load(); } else { restoring = false; N.nav.focus(cells[0] ? cells[0].card : sorts.firstChild, true); }
         }
+        if (!loading && cells.length < goal && page < pages) { page++; load(); } // a list that comes in small parts
       }).catch(function (e) { if (!dead && my === gen) { loading = false; clearSkels(); if (!cells.length) errorView(root, e, function () { o.retry(); }); } });
     }
-    load();
+    paint(); load();
     return {
       destroy: function () { dead = true; gWin.off(); },
-      focusState: function () { for (var i = 0; i < cells.length; i++) if (cells[i].card === N.nav.cur) return { idx: i, tab: tab }; return { tab: tab }; }
+      focusState: function () { for (var i = 0; i < cells.length; i++) if (cells[i].card === N.nav.cur) return { idx: i, tab: tab, pick: pick }; return { tab: tab, pick: pick }; }
     };
   }
   function archiveList(root, params, restore) {
@@ -1487,17 +1507,20 @@
       title: function () { return N.discover.shelfName(params.id); },
       tabs: N.discover.isStudio(params.id) ? [['movie', 'movies']] : [['series', 'series'], ['movie', 'movies']],
       fetch: function (k, page) { return N.discover.shelf(params.id, k, page); },
+      hot: function (k, page) { return N.discover.shelfHot(params.id, k, page); }, fill: 28,
       empty: { movie: 'nothingFound', series: 'nothingFound' }, noHint: true, retry: function () { N.go('shelf', params, { replace: true }); }
     }, restore);
   };
 
   // one award, or one year across all awards
   S.award = function (root, params, restore) {
-    var a = params.id && N.discover.award(params.id), both = !a || N.discover.hasNominees(a);
+    var a = params.id && N.discover.award(params.id), both = !a || N.discover.hasNominees(a), c = a && N.discover.ceremony(a);
     return pagedGrid(root, {
-      title: function () { return a ? N.discover.awardName(a) : N.t('nomineesOf').replace('%', params.year); },
+      title: function () { return a ? N.discover.awardName(c) : N.t('nomineesOf').replace('%', params.year); },
       tabs: both ? (a ? [['winners', 'winners'], ['nominees', 'nominees']] : [['nominees', 'nominees'], ['winners', 'winners']]) : [['winners', 'winners']],
-      fetch: function (k, page) { return N.discover.awardPage(params, k, page); },
+      picks: a && N.catalogue.awards.filter(function (x) { return x['in'] === c.id; }).map(function (x) { return [x.id, N.discover.category(x)]; }), pick: params.id, fill: 21,
+      one: function (id) { return !!a && !N.discover.hasNominees(N.discover.award(id)); },
+      fetch: function (k, page, id) { return N.discover.awardPage(a ? { id: id } : params, k, page); },
       empty: { winners: 'nothingFound', nominees: 'nothingFound' }, noHint: true, retry: function () { N.go('award', params, { replace: true }); }
     }, restore);
   };
