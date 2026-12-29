@@ -3,6 +3,7 @@ package app.nama30.media
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.Format
@@ -18,21 +19,37 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.LoadControl
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
+import kotlin.math.max
 
 /** The main player: uses the device's own video chip. */
 @OptIn(UnstableApi::class)
 class ExoEngine(private val context: Context) : MediaEngine {
+    /** Loads up to five minutes of a stream, but one at most right after a jump. A direct file waits in [ReadAhead] instead. */
+    private class Ahead(private val long: () -> Boolean) : DefaultLoadControl(DefaultAllocator(true, C.DEFAULT_BUFFER_SEGMENT_SIZE),
+        60_000, 60_000, 300_000, 300_000, 1_500, 1_500, 3_000, 3_000, MOST, false, false, 0, false) {
+        override fun shouldContinueLoading(parameters: LoadControl.Parameters) =
+            super.shouldContinueLoading(parameters) && (parameters.bufferedDurationUs < 60_000_000 || long())
+    }
+    private companion object {
+        /** Bytes, out of the app's own small memory limit. */
+        val MOST = (Runtime.getRuntime().maxMemory() / 3).coerceIn(48L shl 20, 200L shl 20).toInt()
+    }
     override val kind = EngineKind.EXO
+    private var ahead: ReadAhead? = null
+    @Volatile private var jumped = 0L
     private val player: ExoPlayer = ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(context,
             DefaultHttpDataSource.Factory().setConnectTimeoutMs(15_000).setReadTimeoutMs(20_000))))
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 90_000, 1_500, 3_000).build())
+        .setLoadControl(Ahead { ahead == null && SystemClock.elapsedRealtime() - jumped > 20_000 })
         .build()
     override val view = PlayerView(context).apply {
         useController = false
@@ -46,6 +63,7 @@ class ExoEngine(private val context: Context) : MediaEngine {
     private var error: PlaybackException? = null
     private var size = VideoSize.UNKNOWN
     private var loaded = false
+    private var generation = 0
 
     init {
         player.addListener(object : Player.Listener {
@@ -60,9 +78,10 @@ class ExoEngine(private val context: Context) : MediaEngine {
         })
     }
 
-    override val time get() = if (loaded) player.currentPosition.coerceAtLeast(0) / 1000.0 else 0.0
+    override val time: Double
+        get() = (if (loaded) player.currentPosition.coerceAtLeast(0) / 1000.0 else 0.0).also { ahead?.update(it, duration) }
     override val duration get() = if (!loaded || player.duration == C.TIME_UNSET) 0.0 else player.duration / 1000.0
-    override val buffered get() = if (loaded) player.bufferedPosition / 1000.0 else 0.0
+    override val buffered get() = if (loaded) max(player.bufferedPosition / 1000.0, ahead?.ready(duration) ?: 0.0) else 0.0
     override val buffering get() = player.playbackState == Player.STATE_BUFFERING
     override val playing get() = player.isPlaying
     override val failure get() = error != null
@@ -95,7 +114,25 @@ class ExoEngine(private val context: Context) : MediaEngine {
         }
 
     override suspend fun load(request: MediaRequest, position: Double) {
+        if (ahead?.broken == true) ReadAhead.misses++
         stop()
+        val current = ++generation
+        if (!request.hls && !request.local) {
+            val film = ReadAhead.open(context, request.url)
+            if (current != generation) { film?.stop(); throw MediaFailure("Replaced") }
+            if (film != null) {
+                ahead = film
+                try { return open(request, position, 30_000) } catch (problem: Exception) {
+                    if (current != generation || problem is CancellationException || problem is UnplayableTracks) throw problem
+                    ReadAhead.misses++
+                    stop()
+                    generation = current
+                }
+            }
+        }
+        open(request, position, 45_000)
+    }
+    private suspend fun open(request: MediaRequest, position: Double, limit: Long) {
         val waiting = CompletableDeferred<Unit>()
         ready = waiting
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
@@ -106,11 +143,15 @@ class ExoEngine(private val context: Context) : MediaEngine {
         player.setSeekParameters(SeekParameters.EXACT)
         val item = MediaItem.Builder().setUri(request.url)
         if (request.hls) item.setMimeType(MimeTypes.APPLICATION_M3U8)
-        player.setMediaItem(item.build(), (position * 1000).toLong().coerceAtLeast(0))
+        val start = (position * 1000).toLong().coerceAtLeast(0)
+        jumped = SystemClock.elapsedRealtime()
+        val film = ahead
+        if (film == null) player.setMediaItem(item.build(), start)
+        else player.setMediaSource(DefaultMediaSourceFactory { AheadSource(film) }.createMediaSource(item.build()), start)
         player.playWhenReady = false
         loaded = true
         player.prepare()
-        withTimeoutOrNull(45_000) { waiting.await() } ?: throw MediaFailure("Timed out")
+        withTimeoutOrNull(limit) { waiting.await() } ?: throw MediaFailure("Timed out")
         fun missing(type: Int) = groups(type).let { all -> all.isNotEmpty() && all.none { it.isSupported } }
         if (missing(C.TRACK_TYPE_VIDEO)) throw UnplayableTracks(audio = false)
         if (missing(C.TRACK_TYPE_AUDIO)) throw UnplayableTracks(audio = true)
@@ -122,6 +163,7 @@ class ExoEngine(private val context: Context) : MediaEngine {
     override fun pause() = player.pause()
     override fun seek(seconds: Double) {
         val end = duration
+        jumped = SystemClock.elapsedRealtime()
         player.seekTo(((if (end > 0) seconds.coerceAtMost(end) else seconds).coerceAtLeast(0.0) * 1000).toLong())
     }
     override fun selectAudio(id: String) {
@@ -134,6 +176,7 @@ class ExoEngine(private val context: Context) : MediaEngine {
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, choice == null).apply { choice?.let { setOverrideForType(it) } }.build()
     }
     override fun stop() {
+        generation++
         ready?.cancel()
         ready = null
         error = null
@@ -141,6 +184,8 @@ class ExoEngine(private val context: Context) : MediaEngine {
         size = VideoSize.UNKNOWN
         player.stop()
         player.clearMediaItems()
+        ahead?.stop()
+        ahead = null
     }
     override fun release() {
         stop()

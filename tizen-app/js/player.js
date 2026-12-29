@@ -601,6 +601,7 @@
     var isP = !isS && tn(o.previously_end) > 0 && t >= tn(o.previously_start) && t < tn(o.previously_end) - 1;
     if (isS) show = { label: N.t('skipIntro'), to: tn(o.intro_end) };
     else if (isP) show = { label: N.t('skipRecap'), to: tn(o.previously_end) };
+    if (show && (!P.skip || P.skip.to !== show.to)) P.skipFocus = !P.paused; // it has just appeared
     P.skip = show;
     if (show) P.showSkip(show.label); else P.hideSkip();
     // up next at credits
@@ -609,7 +610,8 @@
     else if (unState && tn(o.end) > 0 && t < tn(o.end) - 3 && !unState.dismissed) P.hideUpNext(true);
     countUpNext();
   };
-  // the pill never takes focus by itself: OK keeps toggling pause; Up focuses it (then OK skips; Down/Back/seek keys release it)
+  // The pill and the Up Next card are selected as soon as they appear, so OK skips or plays the next episode. Down lets go of
+  // them and OK pauses again; Up selects them again. While paused OK always plays on.
   P.skipFocus = false;
   P.showSkip = function (label) {
     var b = $('skip-btn'), txt = P.skipFocus ? 'OK  \u00b7  ' + label + '  \u23ed' : '\u25b2  ' + label;
@@ -643,6 +645,7 @@
     P.paused = !P.paused;
     if (P.paused) P.be.pause(); else P.be.play();
     P.glyph(P.paused ? 'pause' : 'play');
+    P.setSkipFocus(!!P.skip && !P.paused); if (unState) { unState.active = !P.paused; uSel(); }
     P.showOsd();
   };
   var SEEK_STEPS = [10, 10, 10, 10, 10, 20, 30, 60, 120, 180, 300]; // per consecutive press; last repeats (cap 300s, x3 for FF/RW -> cap 600s)
@@ -672,7 +675,7 @@
     var cv = N.ui.coverUrl(P.post) || N.ui.posterUrl(P.post);
     u.querySelector('.th').style.backgroundImage = cv ? 'url("' + cv + '")' : '';
     $('un-play').textContent = N.t('playNow'); $('un-cred').textContent = N.t('credits');
-    unState = { sel: 'play', dismissed: false, auto: auto, active: false, left: 10000, at: Date.now() };
+    unState = { sel: 'play', dismissed: false, auto: auto, active: !P.paused, left: 10000, at: Date.now() };
     uSel();
     u.classList.remove('hold', 'count'); u.classList.add('show'); N.ui.mqFit(u3);
     if (auto) { void u.offsetWidth; u.classList.add('count'); }
@@ -682,7 +685,7 @@
   // and nothing followed. It waits only while the viewer is choosing something or has paused.
   function countUpNext() {
     if (!unState || !unState.auto || unState.dismissed) return;
-    var now = Date.now(), wait = unState.active || P.paused || P.menuOpen || epsOpen || !!P.seekAcc;
+    var now = Date.now(), wait = unState.active && unState.sel === 'cred' || P.paused || P.menuOpen || epsOpen || !!P.seekAcc;
     $('upnext').classList.toggle('hold', wait);
     if (!wait) unState.left -= Math.min(1000, now - unState.at);
     unState.at = now;
@@ -867,8 +870,6 @@
     }
     if (k === K.BACK || k === K.ESC || k === K.BACKSPACE) {
       // Back first dismisses whatever is on screen (controls / up-next card); only a bare player exits
-      if (P.skipFocus) { P.setSkipFocus(false); return true; }
-      if (unState && unState.active) { unState.active = false; uSel(); return true; }
       if (!$('osd').classList.contains('off') || $('upnext').classList.contains('show')) { P.hideChrome(); return true; }
       P.close(); return true;
     }
@@ -883,12 +884,11 @@
       return true;
     }
     if (P.skipFocus) {
-      if (k === K.ENTER) { if (P.skip) P.be.seek(P.skip.to); P.setSkipFocus(false); return true; }
+      if (k === K.ENTER) { if (P.skip) P.be.seek(P.skip.to); P.hideSkip(); if (P.paused) P.togglePause(); return true; }
       if (k === K.DOWN) { P.setSkipFocus(false); return true; }
-      P.setSkipFocus(false); // any other key releases it and keeps its normal meaning
     }
     if (unShown && unState.active) {
-      if (k === K.DOWN || k === K.UP) { unState.active = false; uSel(); return true; }
+      if (k === K.DOWN) { unState.active = false; uSel(); return true; }
     }
     if (unShown) {
       if (k === K.ENTER && unState.active) {
@@ -896,7 +896,9 @@
         if (sel === 'play') P.playIndex(P.index + 1);
         return true;
       }
-      if (unState.active && (k === K.LEFT || k === K.RIGHT)) { unState.sel = unState.sel === 'play' ? 'cred' : 'play'; uSel(); return true; }
+      // between the two buttons; past the edge the key seeks as usual
+      var to = unState.active && (k === K.LEFT || k === K.RIGHT) ? (unState.sel === 'cred' ? 1 : 0) + ui.step(k === K.LEFT ? 'left' : 'right') : -1;
+      if (to === 0 || to === 1) { unState.sel = to ? 'cred' : 'play'; uSel(); return true; }
     }
     if (k === K.PLAYPAUSE) { P.togglePause(); return true; }
     if (k === K.PLAY) { if (P.paused) P.togglePause(); return true; }

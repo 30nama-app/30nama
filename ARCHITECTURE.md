@@ -51,8 +51,9 @@ Where they are kept: on TV `n30.profiles`, and `n30.p.<id>.<key>` for each other
 - **More like this:** what people who watch a title also watch, from JustWatch, matched to 30nama and sorted by your taste. Titles of the same genres fill in when there are too few.
 - **Fresh lists:** this month's lists and trending are read again daily, streaming services every two days, the rest weekly. None of this needs an app update. Only the themes and the older award and studio titles are bundled.
 - **Streaming service rows:** titles trending in the US with IMDb 7 or higher, from JustWatch, refreshed every two days. They are matched to 30nama by name and IMDb number.
+- **A service's own page** starts from up to 300 films and 300 series of it. A search at 30nama finds one title per request, so the app first reads 30nama's most saved titles rated 7 or higher, a whole page per request, and picks the service's titles out of them. Only then it searches by name. Those pages stay in memory for six hours and serve all services.
 - **Studios:** a bundled list of 18. Four get a row each week.
-- **Awards:** 14 awards, with winners and nominees. The bundled lists go up to 2025. Later years are read from Wikipedia (weekly) and Wikidata (every two weeks).
+- **Awards:** seven ceremonies with 71 categories, such as best picture, director, actors and documentary, with winners and nominees. A ceremony opens on its best film or series. Festivals list winners only, apart from the Palme d'Or. The bundled lists go up to 2025 (acting, directing and other added categories start in 1980). Later years are read from Wikipedia: weekly for the 14 best film and series awards, and for the others when they are opened. Home and the lists by year use only those 14. New studio films come from Wikidata every two weeks.
 - **Hidden titles and genres** leave every row and suggestion. Search and Browse still show them, dimmed.
 - **Trailers:** found by IMDb number in Cinemeta. YouTube confirms who uploaded each video.
 
@@ -107,6 +108,8 @@ See [ios-app/ARCHITECTURE.md](ios-app/ARCHITECTURE.md) for the modules, storage,
 - `after.js` changes the player choices to Auto, ExoPlayer and VLC.
 
 A change in `tizen-app/` therefore reaches Android TV with the next build. The build stops with a clear message when a line it replaces is gone.
+
+**Downloading ahead:** `media/` has the same helper as the iPhone app (`ReadAhead.kt`), for both players and both apps. ExoPlayer reads from it directly, VLC through a small server that only this device can reach. Android gives apps little memory, so the parts are kept in shared memory where Android allows it (8.1 and later), up to a third of what the device has free and 1 GB at most.
 
 Web requests from the TV page go through the app, over HTTPS only. Both apps turn off Android's backup, so the session never leaves the device.
 

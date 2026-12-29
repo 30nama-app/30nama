@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val appVersion = "1.8.2" // the same as the iPhone app
+val appVersion = "1.9.0" // the same as the iPhone app
 // The owner's signing key stays outside git. Without it, build the debug version.
 val signing = rootProject.file("../private/android-signing.properties").takeIf { it.exists() }?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 

@@ -20,7 +20,7 @@ struct AwardQuery: Hashable {
 @MainActor
 final class News {
     static let shared = News()
-    struct Nominee { var title: String, year: Int, series: Bool, imdb: String, honored: Int, won: Bool, count = 1 }
+    struct Nominee { var title: String, year: Int, series: Bool, imdb: String, honored: Int, won: Bool, person: String? = nil, count = 1 }
     typealias Item = Catalogue.Award.Item
     typealias Film = Catalogue.Shelf.Film
     private struct Block<T: Codable>: Codable { var date: Date; var items: [T] }
@@ -41,14 +41,14 @@ final class News {
         if let list = merged[award.id] { return list }
         var list = award.items
         if let new = saved.awards[award.id]?.items, !new.isEmpty {
-            func key(_ item: Item) -> String { "\(item.honored)" + Discover.plain(item.title) }
+            func key(_ item: Item) -> String { "\(item.honored)" + Discover.plain(item.title) + Discover.plain(item.person ?? "") }
             var at: [String: Int] = [:]
             for (index, item) in list.enumerated() where item.honored >= Self.known - 1 { at[key(item)] = index }
             for item in new {
                 if let index = at[key(item)] { if item.won { list[index].won = true } }
                 else {
                     at[key(item)] = list.count
-                    list.append(Item(title: item.title, year: award.series ? 0 : item.honored, imdb: "", honored: item.honored, won: item.won))
+                    list.append(Item(title: item.title, year: award.series ? 0 : item.honored, imdb: "", honored: item.honored, won: item.won, person: item.person))
                 }
             }
             list = list.enumerated().sorted { a, b in
@@ -60,12 +60,12 @@ final class News {
         return list
     }
     private func nominee(_ item: Item, _ award: Catalogue.Award) -> Nominee {
-        Nominee(title: item.title, year: item.year, series: award.series, imdb: item.imdb, honored: item.honored, won: item.won)
+        Nominee(title: item.title, year: item.year, series: award.series, imdb: item.imdb, honored: item.honored, won: item.won, person: item.person)
     }
     /// Everything nominated in one year (0 for all years), winners first; each title once.
     func nominees(_ year: Int) -> [Nominee] {
         var at: [String: Int] = [:], list: [Nominee] = []
-        for award in Catalogue.shared.awards {
+        for award in Catalogue.shared.mainAwards {
             for item in entries(award) where year == 0 || item.honored == year {
                 let key = Discover.plain(item.title) + (award.series ? "|s" : "") + (year == 0 && !award.series ? "|\(item.year / 3)" : "")
                 if let index = at[key] {
@@ -93,7 +93,7 @@ final class News {
     /// The years with enough nominees for a row; for one award, every year it has.
     func years(_ id: String = "") -> [Int] {
         var count: [Int: Int] = [:]
-        for award in Catalogue.shared.awards where id.isEmpty ? award.hasNominees : award.id == id {
+        for award in Catalogue.shared.awards where id.isEmpty ? award.hasNominees && award.main : award.id == id {
             for item in entries(award) where !id.isEmpty || !item.won { count[item.honored, default: 0] += 1 }
         }
         return count.filter { !id.isEmpty || $0.key >= 1990 && $0.value >= 8 }.keys.sorted(by: >)
@@ -114,11 +114,10 @@ final class News {
     func refresh(_ limit: Int, studios: [Catalogue.Shelf]) async {
         func old(_ date: Date?, _ days: Double) -> Bool { date.map { Date().timeIntervalSince($0) > days * 86400 } ?? true }
         var left = limit
-        for award in Catalogue.shared.awards where left > 0 && old(saved.awards[award.id]?.date, 7) {
+        for award in Catalogue.shared.mainAwards where left > 0 && old(saved.awards[award.id]?.date, 7) {
             left -= 1
             guard !Task.isCancelled else { return }
-            guard let items = try? await Self.read(award) else { continue }
-            saved.awards[award.id] = Block(date: Date(), items: items); merged = [:]; save()
+            await update(award)
         }
         for studio in studios where left > 0 && old(saved.studios[studio.id]?.date, 14) {
             left -= 1
@@ -126,6 +125,16 @@ final class News {
             guard let films = try? await Self.read(studio) else { continue }
             saved.studios[studio.id] = Block(date: Date(), items: films); save()
         }
+    }
+    private func update(_ award: Catalogue.Award) async {
+        guard let items = try? await Self.read(award) else { return }
+        saved.awards[award.id] = Block(date: Date(), items: items); merged = [:]; save()
+    }
+    /// Reads the later winners of an award that was just opened, for the next time.
+    func opened(_ id: String) {
+        guard let award = Catalogue.shared.awards.first(where: { $0.id == id }), !award.main,
+              saved.awards[id].map({ Date().timeIntervalSince($0.date) > 7 * 86400 }) ?? true else { return }
+        Task { await update(award) }
     }
     private func save() { if let data = try? JSONEncoder().encode(saved) { try? data.write(to: url, options: .atomic) } }
 
@@ -144,7 +153,9 @@ final class News {
     }
     nonisolated private static func read(_ award: Catalogue.Award) async throws -> [Item] {
         let year = Calendar(identifier: .gregorian).component(.year, from: Date())
-        var items = AwardTables.rows(try await wiki(award.page)).filter { $0.honored >= known }
+        var page = try await wiki(award.page)
+        if award.id == "venice-director", let old = page.range(of: "id=\"Defunct") { page = String(page[..<old.lowerBound]) } // older prizes of the same name
+        var items = AwardTables.rows(page, people: award.personal).filter { $0.honored >= known }
         if !award.hasNominees || award.id == "cannes" { for index in items.indices { items[index].won = true } } // a page of winners only
         if award.id == "cannes", let page = try? await wiki("\(year) Cannes Film Festival") {
             items += AwardTables.rows(AwardTables.competition(page), year: year).map { var item = $0; item.won = false; return item }
@@ -165,10 +176,12 @@ final class News {
 /// Reads titles, years and winners out of Wikipedia's award tables.
 enum AwardTables {
     /// `year` is given for a festival's own page, which lists titles without years.
-    static func rows(_ html: String, year: Int? = nil) -> [Catalogue.Award.Item] {
+    /// With `people`, the first cell of a row names the person, also for the rows it spans.
+    static func rows(_ html: String, year: Int? = nil, people: Bool = false) -> [Catalogue.Award.Item] {
         var result: [Catalogue.Award.Item] = []
         for table in year == nil ? tables(html) : [html] {
-            var current = year ?? 0
+            var current = year ?? 0, person: String?, span = 0
+            if people, table.range(of: #"<th[\s\S]*?</th>"#, options: .regularExpression).map({ plain(String(table[$0])).lowercased().hasPrefix("year") }) != true { continue } // tables of records
             let text = year == nil ? table : table.replacingOccurrences(of: "<li", with: "<tr")
             for row in text.components(separatedBy: "<tr").dropFirst() {
                 let start = [row.range(of: "<i>"), row.range(of: "<i ")].compactMap { $0?.lowerBound }.min()
@@ -177,6 +190,17 @@ enum AwardTables {
                 if year == nil, let match = plain("<" + before).range(of: #"\b(19|20)\d\d\b"#, options: .regularExpression) {
                     current = Int(plain("<" + before)[match]) ?? current
                 }
+                if people {
+                    var cells = Array(before.components(separatedBy: "<td").dropFirst())
+                    if start != nil && end != nil { cells = cells.dropLast() }
+                    cells.removeAll { plain("<td" + $0).range(of: "^(19|20)[0-9][0-9]", options: .regularExpression) != nil }
+                    if span > 0 { span -= 1 }
+                    else if let first = cells.first {
+                        person = plain("<td" + first).trimmingCharacters(in: CharacterSet(charactersIn: " ‡†*§#^"))
+                        let tag = first.prefix { $0 != ">" }
+                        span = (tag.range(of: #"rowspan="?\d+"#, options: .regularExpression).flatMap { Int(tag[$0].filter(\.isNumber)) } ?? 1) - 1
+                    }
+                }
                 guard let start, let end, current > 0 else { continue }
                 let cell = String(row[start..<end]), title = plain(cell)
                 guard !title.isEmpty else { continue }
@@ -184,7 +208,7 @@ enum AwardTables {
                 let coloured = before.range(of: #"background(-color)?:\s*#?(FAEB86|B0C4DE|EEDD82)"#, options: [.regularExpression, .caseInsensitive]) != nil
                 let open = before.range(of: "<b>", options: .backwards)?.lowerBound, closed = before.range(of: "</b>", options: .backwards)?.lowerBound
                 let bold = open.map { open in closed.map { open > $0 } ?? true } ?? false
-                result.append(.init(title: title, year: 0, imdb: "", honored: current, won: coloured || bold || cell.contains("<b>")))
+                result.append(.init(title: title, year: 0, imdb: "", honored: current, won: coloured || bold || cell.contains("<b>"), person: person))
             }
         }
         return result
@@ -226,30 +250,57 @@ enum AwardTables {
     }
 }
 
-/// Winners and nominees of one award, one year, or an Advanced Search.
+/// Winners and nominees of one ceremony (its best films or series first, the other categories to choose from), one year, or an Advanced Search.
 struct AwardView: View {
     @EnvironmentObject private var store: AppStore
     @State var query: AwardQuery
     @State private var posts: [Post] = []
+    /// Who was honored, by title.
+    @State private var people: [String: [String]] = [:]
     @State private var page = 0
     @State private var more = true
     @State private var loading = false
     @State private var error: String?
     @State private var shown: AwardQuery?
     private var award: Catalogue.Award? { Catalogue.shared.awards.first { $0.id == query.award } }
+    private var ceremony: Catalogue.Ceremony? { Catalogue.shared.ceremonies.first { $0.id == award?.ceremony } }
     private var name: String {
-        award.map { store.fa ? $0.fa : $0.en } ?? store.tr("Main Awards", "جوایز اصلی")
+        ceremony.map { store.fa ? $0.fa : $0.en } ?? store.tr("Main Awards", "جوایز اصلی")
+    }
+    private func choose(_ award: Catalogue.Award) {
+        // The year stays when the other category has it too.
+        if !News.shared.years(award.id).contains(query.year) { query.year = 0 }
+        query.award = award.id
+    }
+    private var categories: some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ForEach(ceremony.map { Catalogue.shared.awards($0.id) } ?? []) { item in
+                        let on = item.id == query.award
+                        Button { choose(item) } label: {
+                            Text(store.fa ? item.catFa : item.cat).font(.subheadline.weight(.medium)).padding(.horizontal, 14).padding(.vertical, 8)
+                                .foregroundStyle(on ? .white : .primary)
+                                .background(on ? AnyShapeStyle(Theme.red) : AnyShapeStyle(.quaternary), in: Capsule())
+                        }.buttonStyle(.plain).id(item.id).accessibilityAddTraits(on ? .isSelected : [])
+                    }
+                }.padding(.horizontal, 16)
+            }
+            .onAppear { reader.scrollTo(query.award, anchor: .center) }
+            .onChange(of: query.award) { _, id in withAnimation { reader.scrollTo(id, anchor: .center) } }
+        }
     }
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
+                if award != nil { categories }
                 if award?.hasNominees != false {
                     Picker(store.tr("Show", "نمایش"), selection: $query.winners) {
                         Text(store.tr("Winners", "برندگان")).tag(true)
                         Text(store.tr("Nominees", "نامزدها")).tag(false)
                     }.pickerStyle(.segmented).padding(.horizontal, 16)
                 }
-                PosterGrid(posts: posts)
+                PosterGrid(posts: posts, notes: people)
                 if loading { ProgressView().padding() }
                 else if let error { RetryView(message: error) { Task { await load() } } }
                 else if more && page > 0 {
@@ -272,7 +323,8 @@ struct AwardView: View {
         }
         .task(id: query) {
             // Also runs on coming back from a title, when the list is already there.
-            if shown != query { posts = []; page = 0; more = true }
+            if shown != query { posts = []; people = [:]; page = 0; more = true }
+            News.shared.opened(query.award)
             if page == 0 { await load() }
         }
     }
@@ -282,11 +334,12 @@ struct AwardView: View {
         let before = posts.count
         do {
             // Filters can empty a page, so go on until there is something to see.
-            for _ in 0..<4 where more && posts.count - before < 6 {
+            for _ in 0..<8 where more && posts.count - before < 18 {
                 let result = try await Discover.shared.page(wanted, number: page, store)
                 guard wanted == query, !Task.isCancelled else { return }
                 var seen = Set(posts.map(\.id))
                 posts += result.posts.filter { seen.insert($0.id).inserted }
+                people.merge(result.people) { $0 + $1 }
                 page += 1; more = result.more
             }
         } catch is CancellationError {} catch { if wanted == query { self.error = error.localizedDescription } }

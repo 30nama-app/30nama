@@ -21,13 +21,24 @@ class Catalogue private constructor(root: J) {
     }
     /** `honored` is the award's own year: the film year for the Oscars, the festival year for Cannes. */
     @Serializable
-    data class Item(val title: String, val year: Int, val imdb: String, val honored: Int, val won: Boolean)
+    data class Item(val title: String, val year: Int, val imdb: String, val honored: Int, val won: Boolean,
+                    /** Who was honored for it: an actor or a director. */ val person: String = "")
     class Award(value: J) {
         val id = value["id"].text; val en = value["en"].text; val fa = value["fa"].text; val kind = value["kind"].text; val page = value["page"].text
-        val items = value["items"].array.map { it.array }.filter { it.size >= 5 }.map { Item(it[0].text, it[1].int, it[2].text, it[3].int, it[4].int == 1) }
+        val items = value["items"].array.map { it.array }.filter { it.size >= 5 }.map { Item(it[0].text, it[1].int, it[2].text, it[3].int, it[4].int == 1, it.getOrNull(5)?.text.orEmpty()) }
         val series get() = kind == "series"
-        /** Venice and Berlin are listed with their winners only. */
-        val hasNominees get() = id != "venice" && id != "berlin"
+        /** Where it is given, and its name there. */
+        val ceremony = value["in"].text; private val cat = value["cat"].text; private val catFa = value["catFa"].text
+        /** The best films and series. Acting, directing and the like are read again only when they are opened. */
+        val main = value["sub"].isNull
+        val personal = !value["who"].isNull
+        /** Festivals are listed with their winners only. */
+        val hasNominees = value["wins"].isNull
+        fun category(fa: Boolean) = if (fa) catFa else cat
+    }
+    class Ceremony(value: J) {
+        val id = value["id"].text; private val en = value["en"].text; private val fa = value["fa"].text
+        fun name(fa: Boolean) = if (fa) this.fa else en
     }
     @Serializable
     data class Film(val title: String, val year: Int, val imdb: String)
@@ -40,7 +51,10 @@ class Catalogue private constructor(root: J) {
         fun name(fa: Boolean) = if (fa) this.fa else en
     }
     val themes = root["themes"].array.map(::Theme)
+    val ceremonies = root["ceremonies"].array.map(::Ceremony)
     val awards = root["awards"].array.map(::Award)
+    val mainAwards = awards.filter { it.main }
+    fun awards(ceremony: String) = awards.filter { it.ceremony == ceremony }
     val services = root["services"].array.map(::Shelf)
     val studios = root["studios"].array.map(::Shelf)
 

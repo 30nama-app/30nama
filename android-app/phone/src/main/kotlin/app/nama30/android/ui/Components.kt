@@ -167,7 +167,7 @@ fun HideRows(post: Post, close: () -> Unit) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun PosterCard(post: Post, modifier: Modifier = Modifier, progress: Double? = null, own: Boolean = false, onRemove: ((Post) -> Unit)? = null) {
+fun PosterCard(post: Post, modifier: Modifier = Modifier, progress: Double? = null, own: Boolean = false, note: String? = null, onRemove: ((Post) -> Unit)? = null) {
     val store = LocalStore.current
     // Your own lists (My List, Continue Watching) are never dimmed.
     val hidden = if (own) null else store.hidden(post)
@@ -217,6 +217,7 @@ fun PosterCard(post: Post, modifier: Modifier = Modifier, progress: Double? = nu
             }
         }
         Text(title, fontSize = 14.sp, lineHeight = 18.sp, fontWeight = FontWeight.Medium, maxLines = 2, minLines = 1, overflow = TextOverflow.Ellipsis, color = if (hidden == null) Color.White else Theme.quiet)
+        if (note != null) Text(note, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 4, overflow = TextOverflow.Ellipsis, color = Theme.quiet)
     }
 }
 @Composable
@@ -234,18 +235,18 @@ fun PosterRail(title: String, posts: List<Post>, progress: Map<String, Double> =
             if (more != null) Text(store.tr("See All", "همه"), Modifier.clickable { Nav.open(more) }.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), Theme.red, fontSize = 14.sp, fontWeight = FontWeight.Medium)
         }
         LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(posts.distinctBy { it.id }, { it.id }) { PosterCard(it, Modifier.width(126.dp), progress[it.id], own, onRemove) }
+            items(posts.distinctBy { it.id }, { it.id }) { PosterCard(it, Modifier.width(126.dp), progress[it.id], own, onRemove = onRemove) }
         }
     }
 }
 
 /** Posters in columns, with whatever belongs above and below them. */
 @Composable
-fun PosterGrid(posts: List<Post>, state: LazyGridState, own: Boolean = false, header: LazyGridScope.() -> Unit = {}, footer: @Composable ColumnScope.() -> Unit = {}) {
+fun PosterGrid(posts: List<Post>, state: LazyGridState, own: Boolean = false, notes: Map<String, List<String>> = emptyMap(), header: LazyGridScope.() -> Unit = {}, footer: @Composable ColumnScope.() -> Unit = {}) {
     LazyVerticalGrid(GridCells.Adaptive(112.dp), Modifier.fillMaxSize(), state, PaddingValues(16.dp),
         horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
         header()
-        items(posts.distinctBy { it.id }, { it.id }) { PosterCard(it, own = own) }
+        items(posts.distinctBy { it.id }, { it.id }) { PosterCard(it, own = own, note = notes[it.id]?.joinToString("\n")) }
         wide { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = footer) }
     }
 }

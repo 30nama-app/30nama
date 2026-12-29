@@ -87,7 +87,11 @@ struct AdvancedSearchView: View {
                     Picker(store.tr("Award", "جایزه"), selection: $query.award) {
                         Text(store.tr("Any", "همه")).tag("")
                         Text(store.tr("All Main Awards", "همه جوایز اصلی")).tag("all")
-                        ForEach(Catalogue.shared.awards) { Text(store.fa ? $0.fa : $0.en).tag($0.id) }
+                        ForEach(Catalogue.shared.ceremonies) { ceremony in
+                            Section(store.fa ? ceremony.fa : ceremony.en) {
+                                ForEach(Catalogue.shared.awards(ceremony.id)) { Text(store.fa ? $0.fa : $0.en).tag($0.id) }
+                            }
+                        }
                     }.onChange(of: query.award) { _, _ in query.awardYear = 0 }
                     if !query.award.isEmpty {
                         Picker(store.tr("Award Year", "سال جایزه"), selection: $query.awardYear) {

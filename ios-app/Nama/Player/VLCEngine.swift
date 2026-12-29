@@ -15,6 +15,7 @@ final class VLCEngine: MediaEngine {
     private var seekDeadline = Date.distantPast
     private var started = false
     private var shouldPlay = false
+    private var ahead: ReadAhead?
 
     /// Reads VLC's clock once and keeps the last useful position across seeks and stops.
     private func sample() {
@@ -68,6 +69,8 @@ final class VLCEngine: MediaEngine {
         let current = UUID()
         generation = current
         if player.media != nil { player.stop() }
+        if ahead?.status.bad == true { ReadAhead.misses += 1 }
+        ahead?.stop(); ahead = nil
         started = false
         shouldPlay = true
         lastDuration = 0
@@ -80,14 +83,31 @@ final class VLCEngine: MediaEngine {
             guard generation == current else { throw CancellationError() }
         }
         guard player.drawable != nil else { throw ProviderError.unavailable }
-        let media = VLCMedia(url: source.url)
+        if source.direct && !source.url.isFileURL && ReadAhead.misses < 2, let helper = await ReadAhead.open(source.url) {
+            guard generation == current, !Task.isCancelled else { helper.stop(); throw CancellationError() }
+            ahead = helper
+            do { try await open(source, from: helper.local, at: position, within: 30, current); return }
+            catch {
+                guard generation == current, !Task.isCancelled else { throw error }
+                ReadAhead.misses += 1
+                player.stop()
+                helper.stop(); ahead = nil
+            }
+        }
+        guard generation == current, !Task.isCancelled else { throw CancellationError() }
+        try await open(source, from: source.url, at: position, within: 45, current)
+    }
+
+    private func open(_ source: MediaSource, from url: URL, at position: Double, within limit: Double, _ current: UUID) async throws {
+        lastAdvance = Date()
+        let media = VLCMedia(url: url)
         if source.url.isFileURL {
             media.addOption(":file-caching=300")
         } else {
             media.addOption(":network-caching=3000")
             // Read well ahead (KiB) so a short network dip does not starve the audio output,
             // and read through small gaps (bytes) instead of opening another connection.
-            media.addOption(":prefetch-buffer-size=65536")
+            media.addOption(":prefetch-buffer-size=" + (ahead == nil ? "65536" : "16384"))
             media.addOption(":prefetch-seek-threshold=262144")
             media.addOption(":http-reconnect")
         }
@@ -102,11 +122,12 @@ final class VLCEngine: MediaEngine {
         player.play()
 
         // VLC opens a direct file asynchronously; wait until playback reaches actual media.
-        let deadline = Date().addingTimeInterval(45)
+        let deadline = Date().addingTimeInterval(limit)
         while Date() < deadline {
             try Task.checkCancellation()
             guard generation == current else { throw CancellationError() }
-            if player.state == .error || player.state == .ended { throw ProviderError.unavailable }
+            // A new file can still show the end of the one before it for a moment.
+            if player.state == .error || player.state == .ended && Date() > deadline.addingTimeInterval(1 - limit) { throw ProviderError.unavailable }
             if playing && (player.hasVideoOut || player.numberOfVideoTracks > 1) {
                 started = true
                 lastAdvance = Date()
@@ -153,6 +174,12 @@ final class VLCEngine: MediaEngine {
         shouldPlay = false
         seekTarget = nil
         if player.media != nil { player.stop(); player.media = nil }
+        ahead?.stop(); ahead = nil
+    }
+    func readAhead() -> Double {
+        guard let ahead, started else { return 0 }
+        ahead.update(time: time, duration: duration)
+        return ahead.status.end(duration)
     }
 
     private func tracks(ids: [Any], names: [Any]) -> [MediaTrack] {

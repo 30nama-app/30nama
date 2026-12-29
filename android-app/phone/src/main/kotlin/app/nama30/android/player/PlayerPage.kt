@@ -53,6 +53,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
@@ -207,7 +211,11 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
                     val end = max(1f, model.duration.toFloat())
                     val label = store.tr("Playback position", "موقعیت پخش")
                     Text(clock(scrub?.toDouble() ?: model.elapsed), fontSize = 13.sp)
-                    Slider((scrub ?: model.elapsed.toFloat()).coerceIn(0f, end), { onScrub(it) }, Modifier.weight(1f).semantics { contentDescription = label },
+                    Slider((scrub ?: model.elapsed.toFloat()).coerceIn(0f, end), { onScrub(it) }, Modifier.weight(1f).drawBehind {
+                        // How far the film is downloaded shows as a lighter part.
+                        val height = 16.dp.toPx()
+                        drawRoundRect(Color.White.copy(alpha = 0.35f), Offset(0f, (size.height - height) / 2), Size(size.width * (model.buffered.toFloat() / end).coerceIn(0f, 1f), height), CornerRadius(height / 2))
+                    }.semantics { contentDescription = label },
                         enabled = model.duration > 0, valueRange = 0f..end, onValueChangeFinished = { scrub?.let { model.seek(it.toDouble()) }; onScrub(null) },
                         colors = SliderDefaults.colors(thumbColor = Theme.red, activeTrackColor = Theme.red, inactiveTrackColor = Color.White.copy(alpha = 0.3f)))
                     Text(clock(model.duration), fontSize = 13.sp)
@@ -248,6 +256,7 @@ private fun ColumnScope.Content(panel: Panel, model: PlayerModel, activity: Play
         Panel.QUALITY -> {
             Section {
                 if (model.actualHeight > 0) Line(store.tr("Currently Playing", "در حال پخش"), value = "${model.resolution()}p")
+                if (!model.playingDownload && model.buffered > model.elapsed) Line(store.tr("Ready", "آماده"), value = clock(model.buffered - model.elapsed))
                 Line(store.tr("Engine", "پخش‌کننده"), value = model.kind.label)
                 val source = model.selected
                 if (source != null) {

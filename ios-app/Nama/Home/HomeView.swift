@@ -166,7 +166,11 @@ struct BrowseView: View {
             Section(store.tr("Streaming Services", "سرویس‌های پخش")) { links(Catalogue.shared.services) }
             Section(store.tr("Studios", "استودیوها")) { links(Catalogue.shared.studios) }
             Section(store.tr("Awards", "جوایز")) {
-                ForEach(Catalogue.shared.awards) { award in NavigationLink(store.fa ? award.fa : award.en, value: Route.award(AwardQuery(award: award.id, winners: true))) }
+                ForEach(Catalogue.shared.ceremonies) { ceremony in
+                    if let first = Catalogue.shared.awards(ceremony.id).first {
+                        NavigationLink(store.fa ? ceremony.fa : ceremony.en, value: Route.award(AwardQuery(award: first.id, winners: true)))
+                    }
+                }
                 DisclosureGroup(store.tr("Nominees by Year", "نامزدها بر اساس سال")) {
                     ForEach(News.shared.years(), id: \.self) { year in NavigationLink(String(year), value: Route.award(AwardQuery(year: year))) }
                 }
@@ -244,12 +248,16 @@ struct ShelfView: View {
     private func load() async {
         let kind = series
         shown = kind; loading = true; error = nil
+        let before = posts.count
         do {
-            let result = try await Discover.shared.page(shelf, series: kind, number: page, store)
-            guard kind == series, !Task.isCancelled else { return }
-            var seen = Set(posts.map(\.id))
-            posts += result.posts.filter { seen.insert($0.id).inserted }
-            page += 1; more = result.more
+            // Titles come in small parts and show at once; go on until there are enough of them.
+            while more && posts.count - before < 30 {
+                let result = try await Discover.shared.page(shelf, series: kind, number: page, store)
+                guard kind == series, !Task.isCancelled else { return }
+                var seen = Set(posts.map(\.id))
+                posts += result.posts.filter { seen.insert($0.id).inserted }
+                page += 1; more = result.more
+            }
         } catch is CancellationError {} catch { if kind == series { self.error = error.localizedDescription } }
         if kind == series { loading = false }
     }
