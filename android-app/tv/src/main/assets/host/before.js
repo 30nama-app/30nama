@@ -5,7 +5,7 @@
   delete window.__boot;
   function post(type, data) { var m = data || {}; m.type = type; host.post(boot.key, JSON.stringify(m)); }
   window.__nama = function (type, data) { if (on[type]) on[type](data || {}); };
-  window.__nama.on = on; window.__nama.post = post;
+  window.__nama.on = on; window.__nama.post = post; window.__nama.key = boot.key; // door.js needs it, and the end of door.js takes it away
 
   /* ---------- requests to other servers ----------
      The app does the request and says when the answer starts; its content is then read from /net/<id>. */

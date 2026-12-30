@@ -6,8 +6,8 @@
 (function () {
   var P = N.phone = { here: false }, BASE = 'http://127.0.0.1:8130', K = N.keys;
   var field = null, on = false, run = 0, n = 0, told = '', address = '', stop = null, panel = null, waiting = null, watch = null;
-  // Android TV has its own keyboard with a microphone, and no helper
-  P.can = function () { try { return !!(window.tizen && tizen.application && tizen.ApplicationControl) && !/Android/i.test(navigator.userAgent); } catch (e) { return false; } };
+  // Samsung and LG have a helper; on Android TV the app does its work (android-app/tv/src/main/assets/host/door.js)
+  P.can = function () { try { return !!(window.tizen && tizen.application && tizen.ApplicationControl); } catch (e) { return false; } };
   // kept, so that a phone that was connected once finds the TV again by itself
   function key() {
     var k = N.store.get('phoneKey', ''), abc = 'abcdefghijkmnpqrstuvwxyz23456789', r;
@@ -102,6 +102,12 @@
     var r; try { r = N.sync(e.q || {}); } catch (x) { r = { error: 'failed' }; }
     ask('/phone/sync', { method: 'POST', body: JSON.stringify({ job: e.sync, result: r }) }, 8000).catch(function () {});
     if (r.error) return;
+    if (r.people) { // only the profiles; what is in them follows
+      if (!r.met) return;
+      if (!N.rail.open) N.rail.build();
+      if (N.where() === 'profiles' && !N.nav.scopes.length && Date.now() - keyAt > 5000) N.rerender();
+      return;
+    }
     if (wantT || (e.q && e.q.tap)) N.toast(N.t('syncDone'), 3500);
     clearTimeout(wantT); wantT = null;
     // Home shows it at once, unless somebody is choosing something there

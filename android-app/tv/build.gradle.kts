@@ -59,11 +59,12 @@ val web by tasks.registering(Sync::class) {
         // The same private files that package.sh leaves out, and the web player that is not used here.
         exclude("js/tmdb-token.js", "js/dev-session.js", "js/*.example.js", "js/lib/hls.min.js", "**/.DS_Store")
     }
+    from(samsung.resolve("service/phone.js")) { into("host") } // the helper's part for a phone, see assets/host/door.js
     from(rootProject.file("../LICENSE"))
     into(out.map { it.dir("www") })
     val swaps = mapOf(
         "index.html" to listOf(
-            "<script src=\"\$WEBAPIS/webapis/webapis.js\"></script>" to "<script>window.__boot = __BOOT__;</script><script src=\"../host/before.js\"></script>",
+            "<script src=\"\$WEBAPIS/webapis/webapis.js\"></script>" to "<script>window.__boot = __BOOT__;</script><script src=\"../host/before.js\"></script><script src=\"host/phone.js\"></script><script src=\"../host/door.js\"></script>",
             "<script src=\"js/lib/hls.min.js\"></script>" to "",
             "<script src=\"js/trailer.js\"></script>" to "<script src=\"js/trailer.js\"></script><script src=\"../host/after.js\"></script>",
             "content=\"width=1920, height=1080, initial-scale=1\"" to "content=\"width=1920\""),
@@ -78,6 +79,8 @@ val web by tasks.registering(Sync::class) {
                 text.replace(old, new)
             })
         }
+        val helper = out.get().file("www/host/phone.js").asFile
+        helper.writeText("window.__phoneHelper = function (require, module, Buffer) {\n" + helper.readText() + "\n};\n")
     }
 }
 tasks.named("preBuild") { dependsOn(web) }

@@ -2,6 +2,7 @@ package app.nama30.android.home
 
 import app.nama30.android.core.AppStore
 import app.nama30.android.core.DAY
+import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
 import java.text.Normalizer
 import kotlin.math.max
@@ -41,14 +42,19 @@ class TasteProfile(store: AppStore, favorites: List<Post>) {
             signals[record.id] = Signal(record.post, weight, record.updated, false)
         }
         seen += store.data.serverProgress.keys
+        seen += store.taste.titles.keys // hiding says nothing about genres
         favorites.forEachIndexed { index, post ->
             seen += post.id
-            signals[post.id] = Signal(post, 2.5, now - (index + 1) * 7 * DAY, true)
+            signals[post.id] = Signal(post, 3.0, now - (index + 1) * 7 * DAY, true)
         }
         for ((id, mark) in store.taste.marks) {
             if (mark.rating != 0 || mark.watched || mark.favorite) seen += id
-            val weight = if (mark.rating < 0) -3.0 else if (mark.rating > 0) 3.0 else if (mark.favorite) 2.5 else max(signals[id]?.weight ?: 0.0, 1.0)
-            signals[id] = Signal(mark.post, weight, mark.date, mark.rating > 0 || mark.favorite)
+            signals[id] = when (mark.opinion) {
+                Opinion.DISLIKE -> Signal(mark.post, -3.0, mark.date, false)
+                Opinion.LIKE -> Signal(mark.post, 2.0, mark.date, true)
+                Opinion.LOVE -> Signal(mark.post, 3.0, mark.date, true)
+                null -> Signal(mark.post, max(signals[id]?.weight ?: 0.0, 1.0), mark.date, signals[id]?.liked == true)
+            }
         }
         val sum = mutableMapOf<String, Double>()
         val count = mutableMapOf<String, Int>()

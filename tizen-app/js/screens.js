@@ -720,7 +720,7 @@
         b._paint = function () { b.classList.toggle('on', on()); lb.textContent = label(); }; b._paint();
         b.onfocus2 = function () { heroFocus(); }; tasteBtns.push(b); btns.appendChild(b); return b;
       }
-      var rateB = tasteBtn('up', 'rate', function () { var o = N.taste.opinion(post.id), w = N.taste.hidden(post); return o ? N.t(o) : w ? N.t('hidGenre').replace('%', w) : N.t('rate'); },
+      var rateB = tasteBtn('up', 'rate', function () { var o = N.taste.opinion(post.id), w = N.taste.hidden(post); return o ? N.t(o) : w ? (w === 'title' ? N.t('hidTitle') : N.t('hidGenre').replace('%', w)) : N.t('rate'); },
         function () { return !!N.taste.opinion(post.id); }, function () { ui.rateMenu(post, function () { rateB._paint(); }); });
       var paintRate = rateB._paint;
       rateB._paint = function () {
@@ -1273,11 +1273,9 @@
       if (dir === 'down') return true;
       return panelEdge(dir, cur);
     };
-    function recents() { var a = N.store.get('recentSearches', []); return a instanceof Array ? a : []; }
+    function recents() { return N.recent.list().slice(0, 8); }
     function remember(name) {
-      var value = (name || q).trim(); if (!value) return;
-      var a = recents().filter(function (x) { return x.toLowerCase() !== value.toLowerCase(); });
-      a.unshift(value); N.store.set('recentSearches', a.slice(0, 8));
+      var value = (name || q).trim(); if (value) N.recent.add(value);
     }
     var recentMenu = null;
     function closeRecent() {
@@ -1291,7 +1289,7 @@
         var b = key(value, 'recent-choice', function () { closeRecent(); q = value; changed(); clearTimeout(timer); run(); N.nav.focus(grid.firstChild, true); });
         m.appendChild(b);
       });
-      m.appendChild(key(N.t('clearK'), 'recent-choice', function () { N.store.del('recentSearches'); closeRecent(); recent.style.display = 'none'; N.nav.focus(fn.firstChild, true); }));
+      m.appendChild(key(N.t('clearK'), 'recent-choice', function () { N.recent.clear(); closeRecent(); recent.style.display = 'none'; N.nav.focus(fn.firstChild, true); }));
       root.appendChild(m); N.nav.pushScope(m); N.nav.focus(m.querySelector('.f'), true);
     }
     recent.onnav = function (dir) { if (dir === 'up') return fn.firstChild; if (dir === 'down') return askB; return panelEdge(dir, recent); };
@@ -1525,7 +1523,8 @@
       if (dead) return; root.removeChild(sk);
       box.appendChild(el('div', 'ah head', N.t('browse')));
       var cats = el('div', 'cats'); box.appendChild(cats);
-      (m.categories || []).forEach(function (c) { cats.appendChild(ui.pill(c.name, function () { N.go('archive', { slug: c.slug, name: c.name }); }, false)); });
+      var kinds = (m.categories || []).slice(); if (!kinds.some(function (c) { return c.slug === 'anime'; })) kinds.push({ slug: 'anime', name: N.t('anime') }); // not in the side menu
+      kinds.forEach(function (c) { cats.appendChild(ui.pill(c.name, function () { N.go('archive', { slug: c.slug, name: c.name }); }, false)); });
       [['streamingServices', N.catalogue.services], ['studios', N.catalogue.studios]].forEach(function (x) {
         box.appendChild(el('div', 'sec-h', N.t(x[0])));
         var g = el('div', 'cats more'); box.appendChild(g);
@@ -1591,6 +1590,49 @@
       gen++; loading = false; page = 1; pages = 1; cells = []; notes = {}; grid.innerHTML = ''; skels = []; box.style.transition = 'none'; box._ty = null; box.style.transform = ''; void box.offsetWidth; box.style.transition = ''; box.classList.remove('scrolled');
       wantIdx = 0; restoring = false; goal = 0; load();
     }
+    function make(p, idx, note) {
+      var cell = ui.cell(p, { own: o.own }), c = cell.card;
+      if (note) { notes[p.id] = el('div', 'gn', note); cell.classList.add('noted'); cell.appendChild(notes[p.id]); }
+      c.onclick = function () {
+        if (p.absent) N.toast(N.t('absentT').replace('%', N.title(p)));
+        else if (p.coming) { p.open = true; N.toast(N.t('loading')); settle(p, idx); } // opens as soon as 30nama has answered
+        else N.go('details', { id: p.id });
+      };
+      c.onnav = function (dir) {
+        return ui.gridNav(cells.map(function (it) { return it.card; }), idx, COLS, dir, function (edge) {
+          if (edge === 'up') return picks ? cur(picks, pick) : sorts.firstChild;
+          if ((edge === 'left' || edge === 'right') && ui.step(edge) < 0) N.rail.enter();
+          return true;
+        });
+      };
+      c.onfocus2 = function () {
+        if (!p.absent && !p.coming) N.prefetch.focus(p);
+        var row = Math.floor(idx / COLS), rows = Math.ceil(cells.length / COLS);
+        gWin.run(row);
+        if (row >= rows - 2 && page < pages && !loading) { page++; load(); }
+      };
+      return cell;
+    }
+    // A listed title shows at once by its known name and poster; 30nama's own takes its place when it is found.
+    function settle(p, idx) {
+      if (p.busy) return; p.busy = true;
+      var my = gen, old = cells[idx].card;
+      p.coming().then(function (q) {
+        if (dead || my !== gen) return;
+        var on = N.nav.cur === old, open = p.open && on;
+        if (open && !q.absent) { N.go('details', { id: q.id }); return; }
+        function swap() {
+          if (dead || my !== gen) return;
+          var was = notes[p.id], cell = make(q, idx, was && was.textContent); delete notes[p.id];
+          var here = N.nav.cur === old;
+          grid.replaceChild(cell, cells[idx]); cells[idx] = cell;
+          if (old._on) ui.load(cell.card);
+          if (here) instant(root, function () { N.nav.focus(cell.card, true); });
+        }
+        var src = old._on && !q.absent && ui.posterUrl(q); if (!src) { swap(); return; }
+        var im = new Image(); im.onload = im.onerror = swap; im.src = src; // the poster first, so that the cards do not blink
+      }, function (e) { p.busy = false; if (!dead && my === gen && p.open) { p.open = false; N.toast(N.t('tryAgain')); } });
+    }
     function load() {
       if (loading) return; loading = true; if (o.fill && goal <= cells.length) goal = cells.length + o.fill;
       var my = gen; if (!(o.hot && o.hot(tab, page))) addSkels(cells.length ? 7 : 14); // cached pages draw without a skeleton flash
@@ -1600,25 +1642,12 @@
         var first = cells.length === 0;
         total = r.total === undefined ? total : r.total; pages = r.pages || 1; cnt.textContent = total ? Number(total).toLocaleString('en-US') + ' ' + N.t('results') : '';
         (r.posts || []).forEach(function (p) {
+          if (!o.own && N.taste.titleHidden(p.id)) return;
           var note = r.notes && r.notes[p.id], had = notes[p.id];
           if (had) { if (note) had.textContent += AND() + note.join(AND()); return; } // the same title again, for somebody else
-          var cell = ui.cell(p, { own: o.own }), idx = cells.length, c = cell.card;
-          if (note) { notes[p.id] = el('div', 'gn', note.join(AND())); cell.classList.add('noted'); cell.appendChild(notes[p.id]); }
-          c.onclick = function () { N.go('details', { id: p.id }); };
-          c.onnav = function (dir) {
-            return ui.gridNav(cells.map(function (it) { return it.card; }), idx, COLS, dir, function (edge) {
-              if (edge === 'up') return picks ? cur(picks, pick) : sorts.firstChild;
-              if ((edge === 'left' || edge === 'right') && ui.step(edge) < 0) N.rail.enter();
-              return true;
-            });
-          };
-          c.onfocus2 = function () {
-            N.prefetch.focus(p);
-            var row = Math.floor(idx / COLS), rows = Math.ceil(cells.length / COLS);
-            gWin.run(row);
-            if (row >= rows - 2 && page < pages && !loading) { page++; load(); }
-          };
+          var idx = cells.length, cell = make(p, idx, note && note.join(AND()));
           cells.push(cell); grid.appendChild(cell);
+          if (p.coming) settle(p, idx);
         });
         if (first && !cells.length && o.empty && page >= pages) {
           var empty = el('div', 'list-empty'); empty.appendChild(el('div', 'm', N.t(o.empty[tab])));
@@ -1631,7 +1660,7 @@
           else if (page < pages) { page++; load(); } else { restoring = false; N.nav.focus(cells[0] ? cells[0].card : sorts.firstChild, true); }
         }
         if (!loading && cells.length < goal && page < pages) { page++; load(); } // a list that comes in small parts
-      }).catch(function (e) { if (!dead && my === gen) { loading = false; clearSkels(); if (!cells.length) errorView(root, e, function () { o.retry(); }); } });
+      }).catch(function (e) { if (!dead && my === gen) { loading = false; clearSkels(); if (cells.length) page--; else errorView(root, e, function () { o.retry(); }); } }); // the same part is asked again on moving on
     }
     paint(); load();
     return {
@@ -1669,7 +1698,7 @@
       tabs: both ? (a ? [['winners', 'winners'], ['nominees', 'nominees']] : [['nominees', 'nominees'], ['winners', 'winners']]) : [['winners', 'winners']],
       picks: a && N.catalogue.awards.filter(function (x) { return x['in'] === c.id; }).map(function (x) { return [x.id, N.discover.category(x)]; }), pick: params.id, fill: 21,
       one: function (id) { return !!a && !N.discover.hasNominees(N.discover.award(id)); },
-      fetch: function (k, page, id) { return N.discover.awardPage(a ? { id: id } : params, k, page); },
+      fetch: function (k, page, id) { return N.discover.awardPage(a ? { id: id } : params, k, page); }, hot: function () { return true; },
       empty: { winners: 'nothingFound', nominees: 'nothingFound' }, noHint: true, retry: function () { N.go('award', params, { replace: true }); }
     }, restore);
   };
@@ -1857,7 +1886,7 @@
     function add(it) {
       var p = Object.assign({}, it.p, { _why: it.w }), c = ui.card(p, 'poster', {}), i = cards.length;
       c.onclick = function () { N.go('details', { id: p.id }); };
-      c.onlong = function () { ui.rateMenu(p, function () { var x = chat(); if (x) x.items = x.items.filter(function (y) { return !N.taste.hidden(y.p); }); N.rerender(); }); };
+      c.onlong = function () { ui.rateMenu(p, function () { var x = chat(); if (x) x.items = x.items.filter(function (y) { return !N.taste.unwanted(y.p); }); N.rerender(); }); };
       c.onfocus2 = function () { ui.slideTo(track, c._x); show(p); };
       c.onnav = function (dir) {
         if (dir === 'up') return bar; if (dir === 'down') return true;
@@ -1928,7 +1957,7 @@
     function hiddenMenu(from) {
       var all = N.taste.hiddenList(), part = all.slice(from, from + 8);
       var items = part.map(function (x) { var n = x.post ? N.title(x.post) : x.name; return [N.t(x.post ? 'showTitleN' : 'showGenre').replace('%', n), function () {
-        if (x.post) N.taste.rate(x.post, 0); else N.taste.hideGenre(x.slug, x.name, false);
+        if (x.post) N.taste.hideTitle(x.post, false); else N.taste.hideGenre(x.slug, x.name, false);
         N.toast(N.t('shownT').replace('%', n)); N.rerender();
       }]; });
       if (all.length > from + 8) items.push([N.t('loadMore'), function () { setTimeout(function () { hiddenMenu(from + 8); }, 0); }]);
@@ -2061,7 +2090,7 @@
       if (N.phone.can()) p.appendChild(action(N.t(has ? 'aiPhoneNew' : 'aiPhone'), N.phone.show));
       var kbd = action(N.t('aiType'), function () { hid.value = ''; N.nav.focus(hid); }); p.appendChild(kbd);
       if (has) {
-        p.appendChild(opt(N.t('aiTaste'), onOff, N.ai.taste, function (v) { N.store.set('aiTaste', v); }));
+        p.appendChild(opt(N.t('aiTaste'), onOff, N.ai.taste, N.ai.setTaste));
         p.appendChild(action(N.t('tmdbRemove'), function () { N.confirm({ title: N.t('aiRemoveTitle'), body: N.t('aiRemoveBody'), ok: N.t('tmdbRemove'), danger: true, onOk: function () { N.ai.remove(); N.toast(N.t('aiRemoved')); N.rerender(); } }); }, true));
       }
       p.appendChild(el('div', 'note', N.t(has ? 'aiSent' : 'aiHelp'))); p.appendChild(hid);

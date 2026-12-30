@@ -130,12 +130,16 @@ final class Discover: ObservableObject {
         init(found: [String: Found] = [:]) { self.found = found }
         init(from decoder: Decoder) throws {
             let values = try decoder.container(keyedBy: CodingKeys.self)
+            looked = try values.decodeIfPresent(Int.self, forKey: .looked)
             version = try values.decode(Int.self, forKey: .version); week = try values.decode(Int.self, forKey: .week)
             slot = try values.decodeIfPresent(Int.self, forKey: .slot) ?? 0
             lists = try values.decode([String: Entry].self, forKey: .lists); found = try values.decode([String: Found].self, forKey: .found)
             heroes = try values.decode([String: String].self, forKey: .heroes); lastHeroes = try values.decode([String].self, forKey: .lastHeroes)
         }
         var version = 3
+        /// Raised when titles are looked up in a better way: what was not found before is then asked for again.
+        static let lookup = 2
+        var looked: Int? = Cache.lookup
         var week = 0
         var slot = 0
         var lists: [String: Entry] = [:]
@@ -198,7 +202,8 @@ final class Discover: ObservableObject {
         task?.cancel(); task = nil
         language = store.language
         cache = (try? JSONDecoder().decode(Cache.self, from: Data(contentsOf: cacheURL))) ?? Cache()
-        if cache.version != Cache().version { cache = Cache(found: cache.found) } // shorter lists of an earlier version
+        if cache.version != Cache().version { cache = Cache(found: cache.found); cache.looked = nil } // shorter lists of an earlier version
+        if cache.looked != Cache.lookup { cache.found = cache.found.filter { $0.value.post != nil }; cache.looked = Cache.lookup }
     }
 
     // MARK: Loading
@@ -217,6 +222,12 @@ final class Discover: ObservableObject {
         var ids = Set<String>()
         cache.lists[key] = Entry(date: Date(), posts: Array(posts.filter { ids.insert($0.id).inserted }.prefix(keep)))
         rebuild(store)
+    }
+    private var saving: Task<Void, Never>?
+    /// Once for many titles that come in one by one.
+    private func saveSoon() {
+        guard saving == nil else { return }
+        saving = Task { try? await Task.sleep(for: .seconds(2)); saving = nil; save() }
     }
     private func save() {
         if let data = try? JSONEncoder().encode(cache) { try? data.write(to: cacheURL, options: .atomic) }
@@ -323,24 +334,46 @@ final class Discover: ObservableObject {
     }
 
     /// One title by name, checked against its IMDb number when both sides have one.
-    private func find(_ title: String, year: Int, series: Bool, imdb: String = "", now: Bool = false, _ store: AppStore) async throws -> Post? {
+    private func find(_ title: String, year: Int, series: Bool, imdb: String = "", now: Bool = false, again: Bool = false, _ store: AppStore) async throws -> Post? {
         let key = Self.key(title, year, series)
-        if let known = cache.found[key], known.post != nil || Date().timeIntervalSince(known.date) < 2 * day { return known.post }
-        try Task.checkCancellation()
-        let posts = try await store.request("search", ["query": title, "streamonly": "false", "page": "1"], background: !now).posts
+        if !again, let known = cache.found[key], known.post != nil || Date().timeIntervalSince(known.date) < 2 * day { return known.post }
         let wanted = Self.plain(title)
-        let match = posts.filter { post in
+        func best(_ posts: [Post], exact: Bool = false) -> Post? { posts.filter { post in
             guard post.isSeries == series, !post.comingSoon, post.poster != nil else { return false }
             if !imdb.isEmpty, let known = post.imdbID { return known == imdb }
             let known = Int(post.year.prefix(4)) ?? 0
             guard year == 0 || known == 0 || abs(known - year) <= 1 else { return false }
             let name = Self.plain(post.bareTitle)
-            return name == wanted || Self.plain(post.title.english) == wanted || Self.overlap(name, wanted) >= 0.8
+            return name == wanted || Self.plain(post.title.english) == wanted || !exact && Self.overlap(name, wanted) >= 0.8
         }.max { a, b in
             (Self.plain(a.bareTitle) == wanted ? 1 : 0, a.likes ?? 0) < (Self.plain(b.bareTitle) == wanted ? 1 : 0, b.likes ?? 0)
+        } }
+        func ask(_ query: String) async throws -> [Post] {
+            try Task.checkCancellation()
+            return try await store.request("search", ["query": query, "streamonly": "false", "page": "1"], background: !now).posts
+        }
+        let first = try await ask(title)
+        var match = best(first)
+        if match == nil {
+            for query in Self.otherNames(title, year: year, many: first.count >= 20) where match == nil { match = best(try await ask(query), exact: true) }
         }
         cache.found[key] = Found(date: Date(), post: match)
         return match
+    }
+    /// What to ask 30nama when a title is not among the first results. Its names end with the year ("Frankenstein 2025"), which helps
+    /// when many share the name. It may also write one differently: "500 Days of Summer", "The Godfather: Part II", "Ford v. Ferrari".
+    static func otherNames(_ title: String, year: Int, many: Bool) -> [String] {
+        let parts = title.components(separatedBy: CharacterSet(charactersIn: "():")).map { $0.trimmingCharacters(in: .whitespaces) }
+        let words = plain(title).split(separator: " ").map(String.init)
+        var names = many && year > 0 ? ["\(title) \(year)"] : []
+        if parts.count > 1 { names += parts.filter { $0.count > 3 } }
+        if words.count > 1, let long = words.max(by: { $0.count < $1.count }), long.count > 5 { names.append(long) }
+        // Other signs in the name: "WALL·E 2008" for WALL-E has "E 2008" in it, and "Thunderbolts" has no star.
+        if let last = words.last, words.joined(separator: " ") != title.lowercased() {
+            if year > 0 { names.append("\(last) \(year)") }
+            if words.count == 1 { names.append(last) }
+        }
+        return names
     }
     private static func key(_ title: String, _ year: Int, _ series: Bool) -> String { "\(title)|\(year)|\(series)" }
     nonisolated static func plain(_ text: String) -> String {
@@ -452,14 +485,21 @@ final class Discover: ObservableObject {
         }
     }
     /// By the listed name, then by the English name (JustWatch lists some anime under the Japanese one).
-    private func match(_ item: Listed, now: Bool = false, _ store: AppStore) async throws -> Post? {
+    private func match(_ item: Listed, now: Bool = false, again: Bool = false, _ store: AppStore) async throws -> Post? {
         if let known = pooled(item) { return known }
-        if let post = try await find(item.title, year: item.year, series: item.series, imdb: item.imdb, now: now, store) { return post }
-        guard !item.imdb.isEmpty, let url = URL(string: "https://v3-cinemeta.strem.io/meta/\(item.series ? "series" : "movie")/\(item.imdb).json"),
-              let (data, _) = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10)),
-              let name = (try? JSONDecoder().decode(JSONValue.self, from: data))?["meta"]["name"].text.nilIfEmpty,
+        if let post = try await find(item.title, year: item.year, series: item.series, imdb: item.imdb, now: now, again: again, store) { return post }
+        let key = Self.key(item.title, item.year, item.series)
+        guard !item.imdb.isEmpty, let url = URL(string: "https://v3-cinemeta.strem.io/meta/\(item.series ? "series" : "movie")/\(item.imdb).json") else { return nil }
+        let answer = try? await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 10))
+        // Stopped halfway: it is not known yet that 30nama lacks the title.
+        if Task.isCancelled { cache.found[key] = nil; throw CancellationError() }
+        guard let data = answer?.0, let name = (try? JSONDecoder().decode(JSONValue.self, from: data))?["meta"]["name"].text.nilIfEmpty,
               Self.plain(name) != Self.plain(item.title) else { return nil }
-        return try await find(name, year: item.year, series: item.series, imdb: item.imdb, now: now, store)
+        do {
+            let post = try await find(name, year: item.year, series: item.series, imdb: item.imdb, now: now, again: again, store)
+            if post != nil { cache.found[key] = Found(date: Date(), post: post) }
+            return post
+        } catch { cache.found[key] = nil; throw error }
     }
     private func match(_ items: [Listed], limit: Int, _ store: AppStore) async throws -> [Post] {
         var posts: [Post] = []
@@ -553,27 +593,51 @@ final class Discover: ObservableObject {
         }
         return []
     }
-    private func resolve(_ all: [Listed], number: Int, size: Int, _ store: AppStore) async throws -> [(index: Int, post: Post)] {
-        let items = Array(all.dropFirst(number * size).prefix(size))
-        var found: [Int: Post] = [:]
-        try await withThrowingTaskGroup(of: (Int, Post?).self) { group in
-            for (index, item) in items.enumerated() {
-                group.addTask { @MainActor in (index, try await self.match(item, now: true, store)) }
-            }
-            for try await (index, post) in group { found[index] = post }
+    /// What is known about an award title: its post, or none when 30nama does not have it. `old`: worth asking for again.
+    struct Known { var post: Post?; var old = false }
+    func known(_ item: News.Nominee, _ store: AppStore) -> Known? {
+        open(store)
+        return cache.found[Self.key(item.title, item.year, item.series)].map {
+            Known(post: $0.post, old: Date().timeIntervalSince($0.date) > ($0.post == nil ? 2 : 30) * day)
         }
-        save()
-        return items.indices.compactMap { index in found[index].map { (index, $0) } }
     }
-    /// One page of award winners or nominees.
+    /// Asks 30nama for one award title. The answer is kept on the device.
+    func look(_ item: News.Nominee, again: Bool, _ store: AppStore) async throws -> Post? {
+        open(store)
+        let post = try await match(Self.listed(item), now: !again, again: again, store)
+        saveSoon()
+        return post
+    }
+    /// One page of winners or nominees by genre or score, which only 30nama knows.
     func page(_ query: AwardQuery, number: Int, _ store: AppStore) async throws -> (posts: [Post], people: [String: [String]], more: Bool) {
         open(store)
-        let all = News.shared.titles(query), size = 6
-        let found = try await resolve(all.map(Self.listed), number: number, size: size, store)
-        // Who was honored and when, by title: a series often stands for several people.
-        var people: [String: [String]] = [:]
-        for (index, post) in found { if let person = all[number * size + index].person { people[post.id, default: []].append("\(person) · \(all[number * size + index].honored)") } }
-        return (found.map(\.post).filter { query.matches($0) }, people, all.count > (number + 1) * size)
+        let all = News.shared.rows(query), size = 6
+        let items = Array(all.dropFirst(number * size).prefix(size))
+        var found: [Int: Post?] = [:], failed: Error?
+        await withTaskGroup(of: (Int, Result<Post?, Error>).self) { group in
+            for (index, row) in items.enumerated() {
+                group.addTask { @MainActor in
+                    do { return (index, .success(try await self.match(Self.listed(row.item), now: true, store))) } catch { return (index, .failure(error)) }
+                }
+            }
+            for await (index, result) in group {
+                switch result {
+                case .success(let post): found.updateValue(post, forKey: index)
+                case .failure(let error): failed = error
+                }
+            }
+        }
+        try Task.checkCancellation()
+        // One title that 30nama fails on must not hold back the rest.
+        if found.isEmpty, let failed { throw failed }
+        save()
+        var people: [String: [String]] = [:], posts: [Post] = []
+        for index in items.indices {
+            guard let post = found[index] ?? nil, query.matches(post) else { continue }
+            people[post.id, default: []] += items[index].people
+            posts.append(post)
+        }
+        return (posts, people, all.count > (number + 1) * size)
     }
 
     // MARK: Awards
@@ -696,7 +760,7 @@ final class Discover: ObservableObject {
         save()
         let taste = profile(store)
         var ids: Set<String> = [post.id]
-        let fitting = posts.filter { ids.insert($0.id).inserted && store.hidden($0) == nil && !store.isWatched($0.id) }
+        let fitting = posts.filter { ids.insert($0.id).inserted && !store.unwanted($0) && !store.isWatched($0.id) }
         return fitting.enumerated().map { ($1, taste.fit($1.genreSlugs ?? []) + 0.1 * ($1.quality - 7) - 0.06 * Double($0)) }
             .sorted { $0.1 > $1.1 }.prefix(14).map(\.0)
     }

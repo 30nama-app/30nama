@@ -8,9 +8,8 @@
     ['mylist', 'mylist', function () { N.go('mylist', {}, { reset: true }); }],
     ['movies', 'movies', function () { N.go('archive', { slug: 'movies', name: N.t('movies') }, { reset: true }); }],
     ['series', 'series', function () { N.go('archive', { slug: 'series', name: N.t('series') }, { reset: true }); }],
-    ['anime', 'anime', function () { N.go('archive', { slug: 'anime', name: N.t('anime') }, { reset: true }); }],
     ['archive', 'archive', function () { N.go('archive', {}, { reset: true }); }],
-    ['aiRail', 'ai', function () { N.go('ai', {}, { reset: true }); }],
+    ['aiRail', 'spark', function () { N.go('ai', {}, { reset: true }); }],
     ['phone', 'phone', function () { N.phone.show(); }],
     ['settings', 'settings', function () { N.go('settings', {}, { reset: true }); }],
     ['profile', 'user', function () { N.go('profiles', {}); }]
@@ -37,12 +36,17 @@
 
   /* ---------------- rail ---------------- */
   var rail = N.rail = { items: [], open: false, mem: null, pill: null, root: null };
-  var Y0 = 252, PITCH = 72;
+  var Y0 = 288, PITCH = 72;
   function yOf(i) { return Y0 + i * PITCH; }
   rail.build = function () {
     var r = rail.root = $('rail'); r.innerHTML = ''; rail.items = [];
     r.appendChild(el('div', 'rail-base')); r.appendChild(el('div', 'rail-scrim'));
-    r.appendChild(el('div', 'rail-panel')); var br = el('div', 'rail-brand'); br.appendChild(N.ui.logo()); r.appendChild(br);
+    r.appendChild(el('div', 'rail-panel'));
+    // the logo is also a button, for those who know: up from the first line, OK syncs with the phone
+    var br = el('button', 'rail-brand'), sync = N.isLoggedIn() && N.phone.can(); br.appendChild(N.ui.logo()); r.appendChild(br);
+    if (sync) br.onclick = function () { N.phone.sync(); };
+    br.onfocus2 = function () { rail.pill.style.opacity = '0'; };
+    br.onnav = function (dir) { if (dir === 'down') return rail.items[0]; if (dir !== 'up' && N.ui.step(dir) > 0) rail.close(true); return true; };
     rail.pill = el('div', 'rail-pill'); r.appendChild(rail.pill);
     RAIL.filter(function (m) { return m[0] === 'profile' ? N.isLoggedIn() : m[0] !== 'phone' || N.phone.can(); }).forEach(function (m, i) {
       var who = m[0] === 'profile';
@@ -51,9 +55,9 @@
       var lb = el('span', 'lb', who ? N.profiles.current().name : N.t(m[0])); lb.style.transitionDelay = (i * 20) + 'ms'; b.appendChild(lb);
       b.onenter = function () { rail.go(m); };
       b.onclick = function () { rail.go(m); };
-      b.onfocus2 = function () { rail.pill.style.transform = 'translateY(' + b._y + 'px)'; };
+      b.onfocus2 = function () { rail.pill.style.opacity = ''; rail.pill.style.transform = 'translateY(' + b._y + 'px)'; };
       b.onnav = function (dir) {
-        if (dir === 'up') return rail.items[i - 1] || true;
+        if (dir === 'up') return rail.items[i - 1] || (sync ? br : true);
         if (dir === 'down') return rail.items[i + 1] || true;
         if (N.ui.step(dir) > 0) { rail.close(true); return true; } // towards content
         return true;
@@ -66,7 +70,7 @@
     var i = stack.length - 1, e = stack[i];
     while (e && (e.name === 'details' || e.name === 'person') && i > 0) { i--; e = stack[i]; }
     if (!e) return '';
-    if (e.name === 'archive' && e.params && (e.params.slug === 'movies' || e.params.slug === 'series' || e.params.slug === 'anime')) return e.params.slug;
+    if (e.name === 'archive' && e.params && (e.params.slug === 'movies' || e.params.slug === 'series')) return e.params.slug;
     if (e.name === 'ai' || e.name === 'ask') return 'aiRail';
     return e.name;
   };
@@ -85,7 +89,7 @@
     void rail.pill.offsetWidth; rail.pill.style.transition = '';
     N.nav.focus(t, true); t.onfocus2();
   };
-  rail.isRail = function (e) { return !!e && e.classList && e.classList.contains('ri'); };
+  rail.isRail = function (e) { return !!e && e.classList && (e.classList.contains('ri') || e.classList.contains('rail-brand')); };
   rail.close = function (restore) {
     if (!rail.open) return;
     rail.open = false; rail.root.classList.remove('open');

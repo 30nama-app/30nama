@@ -87,7 +87,7 @@ enum TVError: LocalizedError {
         case .needsPermission: return fa ? "تلویزیون به این گوشی اجازه نداده است. با کنترل روشنش کنید و در بخش تلویزیون «اجازه گرفتن از تلویزیون» را بزنید." : "The TV has not allowed this phone yet. Turn it on with its own remote, then tap Allow This Phone under TV in the menu."
         case .denied: return fa ? "تلویزیون اجازه نداد. دوباره امتحان کنید و در تلویزیون «اجازه» را بزنید." : "The TV did not allow it. Try again and choose Allow on the TV."
         case .otherAccount: return fa ? "تلویزیون با حساب دیگری وارد شده است. برای همگام‌سازی، در هر دو با یک حساب وارد شوید." : "The TV is signed in to another account. Sign in to the same one on both to sync."
-        case .otherProfile: return fa ? "این پروفایل در تلویزیون نیست. با زدن «همگام‌سازی» ساخته می‌شود." : "The TV does not have this profile yet. Tap Sync to add it there."
+        case .otherProfile: return fa ? "این پروفایل در تلویزیون نیست: آنجا حذف شده یا تلویزیون جای پروفایل دیگری ندارد." : "This profile is not on the TV: it was deleted there, or the TV has no room for another one."
         case .notStarted: return fa ? "هنوز در تلویزیون شروع نشده است. به صفحهٔ تلویزیون نگاه کنید." : "It has not started on the TV yet. Have a look at the TV."
         case .idle: return fa ? "چیزی در تلویزیون پخش نمی‌شود." : "Nothing is playing on the TV."
         case .failed: return fa ? "انجام نشد. دوباره امتحان کنید." : "That did not work. Try again."
@@ -106,8 +106,11 @@ final class TVLink: ObservableObject {
     /// What is being done for the viewer right now, and what went wrong with it.
     @Published private(set) var step: String?
     @Published var problem: String?
+    /// A sync from the logo: whether it runs, and what it says.
+    @Published private(set) var pressed = false
+    @Published private(set) var said: String?
     /// The remote is on the screen. Setting it brings the viewer there.
-    @Published var remote = false { didSet { if remote != oldValue { watch(); if !remote { hangUp() } } } }
+    @Published var remote = false { didSet { if remote != oldValue { due = due || remote; watch(); if !remote { hangUp() } } } }
     /// Whether the TV itself is on, asked only while the remote is open. Nothing until it is known.
     @Published private(set) var power: Bool?
     /// A TV from a link that the viewer has not agreed to yet.
@@ -119,7 +122,11 @@ final class TVLink: ObservableObject {
     /// When the histories of both were last the same.
     @Published private(set) var synced: Date?
     @Published private(set) var syncProblem: String?
-    private var syncing = false, asked = 0.0, tried = Date.distantPast, tvWatched = false
+    private var syncing = false, asked = 0.0, tried = Date.distantPast
+    /// A chance to sync: this app, the remote or the TV's app was just opened, or something was watched there.
+    private var due = true
+    /// The profile that was synced last, and when all of them were.
+    private var viewer: String?, allSynced = Date.distantPast
     private var orders = 0
     /// Where the film was sent to. The TV needs a moment to get there, and until then it still tells the old second.
     private var aim: (id: String, time: Double, until: Date)?
@@ -156,7 +163,7 @@ final class TVLink: ObservableObject {
         if let address, address.key == new.key { new.mac = address.mac; new.token = address.token; new.pin = address.pin }
         save(new)
         hangUp()
-        state = nil; power = nil; aim = nil; misses = 0; offered = nil; problem = nil; synced = nil; syncProblem = nil; tried = .distantPast; asked = 0
+        state = nil; power = nil; aim = nil; misses = 0; offered = nil; problem = nil; synced = nil; syncProblem = nil; tried = .distantPast; asked = 0; due = true
         watch()
         Task { _ = await info() }
     }
@@ -174,7 +181,10 @@ final class TVLink: ObservableObject {
 
     /// Asks once a second while the remote is open or a film plays, seldom otherwise, and never in the background.
     func watch(_ active: Bool? = nil) {
-        if let active { self.active = active }
+        if let active, active != self.active {
+            self.active = active
+            if active { due = true } else { leave() }
+        }
         poll?.cancel()
         guard self.active, address != nil else { hangUp(); return }
         poll = Task { [weak self] in
@@ -214,7 +224,7 @@ final class TVLink: ObservableObject {
                 new.play = film
             } else { aim = nil }
             if dress != nil, let look = state?.play?.look, new.play?.id == state?.play?.id { new.play?.look = look }
-            if state?.play != nil && new.play == nil { tvWatched = true }
+            if new.open && state?.open != true || state?.play != nil && new.play?.id != state?.play?.id { due = true }
             state = new
         }
         if state?.open == true, remote, power != true { power = true }
@@ -224,40 +234,104 @@ final class TVLink: ObservableObject {
 
     // MARK: The same history on both
 
-    /// By itself: when both apps are open for the first time, after something was watched, liked or picked on either, and when the TV asks.
-    private func syncIfDue() {
-        guard let state, state.open, !syncing else { return }
-        let wanted = state.sync > asked
+    /// When something last changed here that the TV should have too.
+    private var newest: Date {
         let store = AppStore.shared, taste = store.taste
-        let newest = ([store.picks?.date] + [store.data.history.values.map(\.updated).max(), taste.marks.values.map(\.date).max(), taste.off?.values.max(), taste.hide?.values.map(\.date).max(), store.data.dismissedOn?.values.max(), store.mine.newest]).compactMap { $0 }.max() ?? .distantPast
-        guard wanted || Date().timeIntervalSince(tried) > 60 && (synced == nil || tvWatched || newest > synced!) else { return }
+        return ([store.picks?.date, store.mine.newest] + [store.data.history.values.map(\.updated).max(), store.data.dismissedOn?.values.max(), store.data.searchedOn?.values.max(), store.data.clearedOn?.values.max(), taste.marks.values.map(\.date).max(), taste.off?.values.max(), taste.hide?.values.map(\.date).max(), taste.titles?.values.map(\.date).max()]).compactMap { $0 }.max() ?? .distantPast
+    }
+    private var changed: Bool { newest > synced ?? .distantPast }
+    /// By itself, at every chance while both apps are open: see `due`, when the TV asks, after a change here, when somebody else is
+    /// watching, and every five minutes. While a film plays here its place changes all the time, so then once a minute.
+    private func syncIfDue() {
+        let store = AppStore.shared
+        guard let state, state.open, !syncing, !store.choosingProfile else { return }
+        let wait: Double = due || viewer != store.viewer ? 10 : syncProblem != nil ? 60 : !changed ? 300 : Date().timeIntervalSince(newest) > 12 ? 15 : 60
+        let since = Date().timeIntervalSince(tried)
+        guard since > wait || state.sync > asked && since > 2 else { return }
+        // The other profiles change seldom: they go along at every chance, but not after each change in this one.
+        let all = due || viewer != store.viewer || state.sync > asked || Date().timeIntervalSince(allSynced) > 300
         asked = max(asked, state.sync)
-        Task { _ = try? await sync() }
+        Task { _ = try? await sync(all: all) }
+    }
+    /// This app is being left: what changed since the last sync still goes out.
+    private func leave() {
+        guard state?.open == true, changed, !syncing else { return }
+        let background = UIApplication.shared.beginBackgroundTask()
+        Task {
+            _ = try? await sync(all: false, timeout: 5)
+            UIApplication.shared.endBackgroundTask(background)
+        }
+    }
+    /// Before something that needs both to be the same, for three seconds or so at most. Nothing fails when it does not work.
+    private func catchUp() async {
+        for _ in 0..<15 where syncing { try? await Task.sleep(for: .milliseconds(200)) }
+        if due || changed || viewer != AppStore.shared.viewer { _ = try? await sync(all: false, timeout: 3) }
     }
     /// Both ways in one go: the TV gets what this phone knows and answers with what it knew. The newest of each stays.
+    /// `all`: first both get the same profiles, and after the one in use the others follow.
     @discardableResult
-    func sync(tap: Bool = false) async throws -> Int {
+    func sync(tap: Bool = false, all: Bool = true, timeout: Double = 15) async throws -> Int {
         guard let address, let url = URL(string: "http://\(address.host):\(address.port)/\(address.key)/sync") else { throw TVError.notConnected }
         guard !syncing else { return 0 }
-        syncing = true; tried = Date(); tvWatched = false
+        let store = AppStore.shared, account = store.session?.scope, started = Date()
+        syncing = true; tried = started; viewer = store.viewer
+        if all { due = false }
         defer { syncing = false }
-        let store = AppStore.shared, viewer = store.viewer, started = Date()
-        do {
-            let body = try JSONSerialization.data(withJSONObject: store.syncOut(key: address.key, tap: tap))
+        func swap(_ order: [String: Any]) async throws -> JSONValue {
             let answer: (data: Data, code: Int)
-            do { answer = try await call(url, body: body, timeout: 15) } catch { throw TVError.away }
+            do { answer = try await call(url, body: try JSONSerialization.data(withJSONObject: order), timeout: timeout) } catch { throw TVError.away }
             if answer.code == 409 { throw TVError.closed }
-            guard answer.code == 200, viewer == store.viewer, let value = try? JSONDecoder().decode(JSONValue.self, from: answer.data) else { throw TVError.failed }
+            guard answer.code == 200, account == store.session?.scope, let value = try? JSONDecoder().decode(JSONValue.self, from: answer.data) else { throw TVError.failed }
             switch value["error"].text {
-            case "": break
+            case "": return value
             case "account": throw TVError.otherAccount
             case "profile": throw TVError.otherProfile
             default: throw TVError.failed
             }
-            let changed = store.syncIn(value)
-            synced = started; syncProblem = nil
-            return changed + value["n"].int
+        }
+        func share(_ profile: String, tap: Bool) async throws -> Int {
+            let value = try await swap(store.syncOut(profile, key: address.key, tap: tap))
+            return store.syncIn(value, profile) + value["n"].int
+        }
+        do {
+            var count = 0, met = false
+            if all && store.signedIn {
+                // A TV app from before this answers that it does not know the profile.
+                do {
+                    let value = try await swap(store.peopleOut(key: address.key))
+                    if !value["people"].isNull { count = store.meet(value) + value["met"].int; met = true }
+                } catch TVError.otherProfile {}
+            }
+            let everyone = store.everyone
+            // The one in use can have been deleted on the TV. The others go on then.
+            var missing: Error?
+            do { count += try await share(everyone[0], tap: tap) } catch TVError.otherProfile where met { missing = TVError.otherProfile }
+            if missing == nil { synced = started; syncProblem = nil }
+            if met {
+                for profile in everyone.dropFirst() {
+                    // There is no room for it on the TV: the rest still goes on.
+                    do { count += try await share(profile, tap: false) } catch TVError.otherProfile { continue } catch { return count }
+                }
+            }
+            if all { allSynced = Date() }
+            if let missing { throw missing }
+            return count
         } catch { syncProblem = error.localizedDescription; throw error }
+    }
+    /// The logo was tapped. Says what happens, and for a moment how it ended.
+    func syncNow() {
+        guard !pressed else { return }
+        pressed = true; said = tr("Syncing with the TV…", "همگام‌سازی با تلویزیون…")
+        Task {
+            for _ in 0..<25 where syncing { try? await Task.sleep(for: .milliseconds(200)) }
+            do {
+                let count = try await sync(tap: true)
+                said = count == 0 ? tr("Phone and TV are the same", "گوشی و تلویزیون یکی هستند") : tr("Synced with the TV", "با تلویزیون همگام شد")
+            } catch { said = error.localizedDescription }
+            pressed = false
+            try? await Task.sleep(for: .seconds(4))
+            if !pressed { said = nil }
+        }
     }
     private func call(_ url: URL, body: Data? = nil, timeout: Double = 4) async throws -> (data: Data, code: Int) {
         var request = URLRequest(url: url, timeoutInterval: timeout)
@@ -352,6 +426,7 @@ final class TVLink: ObservableObject {
     /// Turns the TV on and opens 30nama when needed, then plays. Without a place, the TV starts where the title was left.
     func play(_ id: String, season: String = "", episode: String = "", at time: Double? = nil) async throws {
         try await bring()
+        await catchUp() // the TV starts where this phone left the title
         var order: [String: Any] = ["do": "play", "id": id]
         if !episode.isEmpty { order["s"] = season; order["e"] = episode }
         if let time { order["t"] = time.rounded(.down) }
@@ -360,6 +435,7 @@ final class TVLink: ObservableObject {
     }
     func resumeLast() async throws {
         try await bring()
+        await catchUp()
         try await send(["do": "continue"])
         guard await settle({ $0.play != nil }) else { throw TVError.notStarted }
     }
@@ -441,9 +517,13 @@ final class TVLink: ObservableObject {
         guard let before = await info() else { throw TVError.away }
         let says = before["device"]["PowerState"].text
         if says != "standby" {
-            if await refresh(timeout: 2), state?.open == true, state?.play != nil {
-                try? await send(["do": "stop"])
-                try? await Task.sleep(for: .milliseconds(900))
+            if await refresh(timeout: 2), state?.open == true {
+                if state?.play != nil {
+                    try? await send(["do": "stop"])
+                    try? await Task.sleep(for: .milliseconds(900))
+                    due = true
+                }
+                await catchUp() // so that it can go on here
             }
             try await key("KEY_POWER")
             try? await Task.sleep(for: .milliseconds(400)) // the press has to get out first

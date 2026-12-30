@@ -45,10 +45,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.nama30.android.R
+import app.nama30.android.ask.PickRail
 import app.nama30.android.core.AppStore
 import app.nama30.android.core.Category
 import app.nama30.android.core.J
 import app.nama30.android.core.Localized
+import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
 import app.nama30.android.core.ProgressRecord
 import app.nama30.android.core.attempt
@@ -147,8 +149,9 @@ fun HomePage() {
             if (model.records.isNotEmpty()) item("continue") {
                 PosterRail(store.tr("Continue Watching", "ادامه تماشا"), model.records.map { it.post }, model.records.associate { it.id to it.fraction }, own = true, onRemove = model::remove)
             }
+            item("picks") { PickRail(Discover.rows.flatMap { it.posts }.take(6)) }
             items(Discover.rows, { it.id }) { PosterRail(it.title.value(store.fa), it.posts, more = it.more) }
-            if (!model.home.isNull && store.taste.marks.values.none { it.rating > 0 }) item("taste") {
+            if (!model.home.isNull && store.taste.marks.values.none { it.opinion == Opinion.LIKE || it.opinion == Opinion.LOVE }) item("taste") {
                 OutlinedButton({ Nav.overlay = Overlay.TastePicker }, Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
                     Glyph(R.drawable.ic_thumb_up, size = 18.dp)
                     Text(store.tr("Pick titles you like for better suggestions", "برای پیشنهاد بهتر، عنوان‌های محبوبتان را انتخاب کنید"), Modifier.padding(start = 8.dp), Color.White)
@@ -189,7 +192,8 @@ private fun Hero(slide: HeroSlide) {
         Column(Modifier.align(Alignment.BottomStart).padding(18.dp), Arrangement.spacedBy(8.dp)) {
             Text(slide.label.value(store.fa), color = Theme.red, fontSize = 12.sp, fontWeight = FontWeight.Bold)
             Text(title, fontSize = 27.sp, lineHeight = 32.sp, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (post.metadata.isNotEmpty()) Text(post.metadata, color = Theme.quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            ScoreBadges(post)
+            post.facts(store.fa).takeIf { it.isNotEmpty() }?.let { Text(it, color = Theme.quiet, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             Text(post.plot.value(store.fa), fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
             PlayButton(if (store.resume(post.id) != null) store.tr("Resume", "ادامه") else store.tr("Play", "پخش")) { Nav.open(Screen.Title(post, play = true)) }
         }

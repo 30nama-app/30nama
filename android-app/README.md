@@ -37,7 +37,8 @@ Then run `./gradlew :phone:assembleRelease :tv:assembleRelease`. If you publish 
 - **Quality:** each title starts at the highest quality the account and device support, or at the one chosen in Settings.
 - **Players:** ExoPlayer first, and VLC when a file cannot be played. Picture in Picture works on phones.
 - **Downloads (phone):** saved copies always play from the device. Protected streams cannot be saved.
-- **Not on the phone yet:** the TV remote, the sync with a TV and the AI features of the iPhone app.
+- **With a TV (phone):** the remote, Play on TV and the sync work as in the iPhone app. Siri has no counterpart. What a TV on the home network is told goes over plain HTTP through `HomeNet.kt`, which only opens home addresses; everything else in the app is HTTPS only.
+- **AI (phone):** what OpenAI is told is taken from `ios-app/Nama/Ask/Ask.swift` when the app is built. The build stops when one of the four texts is missing.
 - **TV screens:** edit them in `tizen-app/`. They are copied here at build time.
 
 ## VLC licence

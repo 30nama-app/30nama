@@ -81,7 +81,8 @@ class ExoEngine(private val context: Context) : MediaEngine {
     override val time: Double
         get() = (if (loaded) player.currentPosition.coerceAtLeast(0) / 1000.0 else 0.0).also { ahead?.update(it, duration) }
     override val duration get() = if (!loaded || player.duration == C.TIME_UNSET) 0.0 else player.duration / 1000.0
-    override val buffered get() = if (loaded) max(player.bufferedPosition / 1000.0, ahead?.ready(duration) ?: 0.0) else 0.0
+    override val film get() = if (loaded) ahead?.ready(duration) else null
+    override val buffered get() = if (loaded) max(player.bufferedPosition / 1000.0, film?.let { time + it.seconds } ?: 0.0) else 0.0
     override val buffering get() = player.playbackState == Player.STATE_BUFFERING
     override val playing get() = player.isPlaying
     override val failure get() = error != null

@@ -122,6 +122,9 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.evaluate(()=>{const real=N.discover.lookup;N.discover.lookup=c=>c.t==='The Godfather'?Promise.resolve(Object.assign({},testPosts[0],{id:900,title:{english:'The Godfather'}})):Promise.resolve(null);window.realLookup=real;N.go('search',{},{reset:true});});
  await page.waitForSelector('.rgrid .card');await page.waitForTimeout(500);await page.keyboard.type('godfather');await page.waitForTimeout(1300);
  await check('a bundled name gets its picture among the results',()=>{const ids=[...document.querySelectorAll('.rgrid .card')].map(c=>c._post.id);N.discover.lookup=realLookup;return {ok:ids[0]===900&&ids.length===18,ids};});
+ await page.evaluate(()=>N.go('archive',{},{reset:true}));await page.waitForSelector('.arch .cats .pill');await page.waitForTimeout(300);
+ await check('anime is under Browse, not in the menu',()=>{const p=[...document.querySelector('.arch .cats').children];return {ok:p.some(b=>b.textContent===N.t('anime'))&&!N.rail.items.some(b=>b._key==='anime')&&N.rail.items.some(b=>b._key==='archive'&&b.classList.contains('cur')),pills:p.map(b=>b.textContent)};});
+ await page.screenshot({path:path.join(out,lang+'-browse.png')});await page.evaluate(()=>N.rail.enter());await page.waitForTimeout(500);await page.screenshot({path:path.join(out,lang+'-browse-rail.png')});await page.evaluate(()=>N.rail.close(true));
  await page.evaluate(()=>N.go('archive',{slug:'movies',name:'Movies'},{reset:true}));await page.waitForSelector('.ggrid .card');await page.waitForTimeout(350);
  await check('archive uses seven columns',()=>{const a=[...document.querySelectorAll('.ggrid .gcell')];return {ok:a[6].offsetTop===a[0].offsetTop&&a[7].offsetTop>a[0].offsetTop};});
  for(let i=0;i<18;i++)await page.keyboard.press('ArrowDown');await page.waitForTimeout(250);
@@ -188,6 +191,11 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.keyboard.press('Enter');await page.waitForFunction(()=>document.querySelectorAll('.gn').length>=7);
  const actress=await page.evaluate(()=>{N.api.get=realGet;return document.querySelector('.gn').textContent;});
  assert(oscars.cur===0&&oscars.n===11&&!oscars.notes&&/^.+ · \d{4}/.test(actress),lang+': an award ceremony shows its categories and who was honored',{oscars,actress});
+ // 30nama fails on names with an apostrophe: they are asked for by a part of the name, and one that still fails does not stop the list.
+ const past=await page.evaluate(async()=>{const real=N.api.get,all=N.catalogue.awards;all.push({id:'made-up',kind:'movie',sub:1,page:'',items:Array.from({length:14},(x,i)=>['Winner number '+i,1990-i,'',1990-i,1])});
+  N.api.get=(x,p)=>x!=='search'?real(x,p):p.query==='Winner number 10'?Promise.reject(new Error('5xx')):Promise.resolve({posts:/11|winner/.test(p.query)?[]:[Object.assign({},testPosts[0],{id:p.query,title:{english:p.query},info:{},score:{},options:{is_series:false}})]});
+  try{const first=await N.discover.awardPage({id:'made-up'},'winners',2),wait=first.posts.filter(p=>p.coming).length;await Promise.all(first.posts.map(p=>p.coming().catch(()=>0)));const r=await N.discover.awardPage({id:'made-up'},'winners',2);return{wait,left:r.posts.filter(p=>p.coming).length,absent:r.posts.filter(p=>p.absent).map(p=>p.title.english).join(),q:["The King's Speech",'Schindler\u2019s List','Dune'].map(N.api.searchable)};}finally{N.api.get=real;all.pop();}});
+ assert(past.wait===7&&past.left===1&&past.absent==='Winner number 11 1979'&&past.q.join('|')==='s Speech|Schindler|Dune',lang+': award winners show at once, also past a title 30nama fails on',past);
  // A direct file goes through the helper, waits for more when the link is too slow, and is opened directly when that fails.
  await page.evaluate(()=>{
   N.player.close();window.opened=[];window.state='';const av=webapis.avplay;av.getVersion=()=>'1';av.open=u=>opened.push(u);av.play=()=>{state='play';};av.pause=()=>{state='pause';};

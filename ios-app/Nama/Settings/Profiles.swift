@@ -1,11 +1,17 @@
 import SwiftUI
 
-/// Who is watching. The first profile is the 30nama account itself; the others are kept on this device only.
+/// Who is watching. The first profile is the 30nama account itself; the others are kept on this device and, after a sync, on the TV.
 struct Profile: Codable, Identifiable, Hashable {
     /// Empty for the account's own profile.
     var id = ""
     var name = ""
     var color = Profile.colors[0]
+    // Absent in files saved by earlier versions.
+    /// The same on every device, while the identifier and the name can differ.
+    var key: String?
+    /// When the name or color was chosen.
+    var changed: Date?
+    var mark: String { key ?? id }
     static let limit = 6
     static let colors = ["#e5173f", "#2f7df6", "#17a673", "#f08c1a", "#8b5cf6", "#e0559f", "#0fa3b1", "#6b7785"]
     static func tint(_ hex: String) -> Color {
@@ -22,6 +28,8 @@ struct ProfileBook: Codable {
     var last = ""
     /// Somebody has chosen a profile on this device before.
     var seen = false
+    /// When a profile was deleted, by its mark, for a TV that still has it. Absent in files saved by earlier versions.
+    var gone: [String: Date]?
 }
 
 struct ProfileFace: View {
@@ -112,7 +120,7 @@ private struct ProfileEditor: View {
                 } footer: {
                     Text(profile.id.isEmpty
                          ? store.tr("This profile uses the lists of your 30nama account, so they are the same on your other devices.", "این پروفایل از فهرست‌های حساب ۳۰نمای شما استفاده می‌کند و در دستگاه‌های دیگرتان هم همان است.")
-                         : store.tr("The lists, likes and history of this profile stay on this device.", "فهرست‌ها، پسندها و سابقهٔ این پروفایل فقط در این دستگاه می‌ماند."))
+                         : store.tr("The lists, likes and history of this profile are kept on this device and, after a sync, on your TV. They never go to 30nama.", "فهرست‌ها، پسندها و سابقهٔ این پروفایل در این دستگاه و بعد از همگام‌سازی در تلویزیون شما می‌ماند و به ۳۰نما فرستاده نمی‌شود."))
                 }
                 if !profile.id.isEmpty && !isNew {
                     Section { Button(store.tr("Delete Profile", "حذف پروفایل"), role: .destructive) { confirming = true } }
@@ -126,7 +134,7 @@ private struct ProfileEditor: View {
                     Button(store.tr("Save", "ذخیره")) { profile.name = name; store.saveProfile(profile); dismiss() }.disabled(name.isEmpty)
                 }
             }
-            .confirmationDialog(store.tr("Delete this profile? Its likes, lists and history are deleted from this device.", "این پروفایل حذف شود؟ پسندها، فهرست‌ها و سابقهٔ آن از این دستگاه پاک می‌شود."),
+            .confirmationDialog(store.tr("Delete this profile? Its likes, lists and history are deleted from this device, and from your TV the next time they sync.", "این پروفایل حذف شود؟ پسندها، فهرست‌ها و سابقهٔ آن از این دستگاه و در همگام‌سازی بعدی از تلویزیون شما پاک می‌شود."),
                                 isPresented: $confirming, titleVisibility: .visible) {
                 Button(store.tr("Delete Profile", "حذف پروفایل"), role: .destructive) { store.removeProfile(profile.id); dismiss() }
             }

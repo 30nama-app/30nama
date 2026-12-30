@@ -42,11 +42,11 @@ A new feature usually belongs in all five: once in `ios-app/`, once in `android-
 - Each new title starts at the highest supported quality, unless the viewer chose another starting quality in Settings (Auto, or up to 1080p, 720p or 480p). A choice made while watching applies only to that playback.
 - Ask the owner before changing the logo in `branding/`.
 - Themes and award winners exist twice, in `ios-app/Nama/Resources/Catalogue.json` and `tizen-app/js/catalogue.js`. Keep both the same. The Android apps take their copy from these when they are built.
-- What the apps tell OpenAI is written twice, in `ios-app/Nama/Ask/Ask.swift` and `tizen-app/js/ai.js`. Keep both the same, word for word. `node tests/ai.cjs` compares them. Never put an OpenAI key in the code, a test or a log.
-- The iPhone app and the TV sync with each other. What one sends (`AppStore.syncOut`) the other must understand (`tizen-app/js/sync.js`), also when only one of them was updated.
-- Android TV shows the screens in `tizen-app/`. A change there needs a new Android TV build, and new Samsung calls need a stand-in in `android-app/tv/src/main/assets/host/before.js`.
+- What the apps tell OpenAI is written twice, in `ios-app/Nama/Ask/Ask.swift` and `tizen-app/js/ai.js`. Keep both the same, word for word. `node tests/ai.cjs` compares them. The Android phone app takes them from `Ask.swift` when it is built. Never put an OpenAI key in the code, a test or a log.
+- The phone apps and the TV sync with each other. What one sends (`AppStore.syncOut` on iPhone, `core/Sync.kt` on Android) the other must understand (`tizen-app/js/sync.js`), also when only one of them was updated.
+- Android TV shows the screens in `tizen-app/`. A change there needs a new Android TV build, and new Samsung calls need a stand-in in `android-app/tv/src/main/assets/host/before.js`. `door.js` beside it runs `tizen-app/service/phone.js`.
 - LG shows the same screens. It needs a new LG build, and new Samsung calls need a stand-in in `lg-app/host/before.js`. It runs in Chromium 68, older than Samsung's, so avoid newer JavaScript and CSS.
-- The Android phone app is a copy of the iPhone app. Make the same change in both. It does not have the TV remote, the sync and the AI features yet.
+- The Android phone app is a copy of the iPhone app. Make the same change in both. The TV remote and the sync are in `tv/`, AI is in `ask/`. It has no Siri.
 - After changing `install-iphone.sh`, make the same change in `install-iphone.ps1`.
 
 ## Sending a change

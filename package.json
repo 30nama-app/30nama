@@ -1,6 +1,6 @@
 {
   "name": "30nama-private-tv",
-  "version": "1.18.1",
+  "version": "1.20.0",
   "description": "Unofficial 30nama client for Samsung TV (TizenBrew app module) and Android TV.",
   "packageType": "app",
   "appName": "30nama",

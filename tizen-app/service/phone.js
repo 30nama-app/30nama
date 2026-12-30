@@ -336,7 +336,7 @@ textarea::placeholder{color:#625c5c;opacity:1}
   var s = null, typed = 0, seen = -1, timer, sentT, asking = false, sending = false, again = null, fails = 0, mode = '', held = false, seekT = 0, wanted = null, opening = 0, picked = null, drawn = {}, acts = 0;
   t.placeholder = W.ph; clear.setAttribute('aria-label', W.clear); text('who-h', W.who); text('last-l', W.cont); text('pick-play', W.play); text('pick-open', W.open); text('app', W.app);
   [['back', W.back], ['fwd', W.fwd], ['pp', W.pp], ['seek', W.seek]].forEach(function (x) { id(x[0]).setAttribute('aria-label', x[1]); });
-  if (/iPhone|iPad|Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) { id('app').href = 'nama30://tv?at=' + encodeURIComponent(location.host + base); show('app', true); }
+  if (/iPhone|iPad|Macintosh|Android/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) { id('app').href = 'nama30://tv?at=' + encodeURIComponent(location.host + base); show('app', true); }
 
   // Pages on the home network get no encryption from the browser, so SHA-256 is written out here. Strings hold one byte per character.
   var SK = [];

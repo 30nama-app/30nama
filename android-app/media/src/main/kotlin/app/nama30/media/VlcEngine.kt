@@ -64,7 +64,8 @@ class VlcEngine(private val context: Context) : MediaEngine {
             if (length > 0) lastDuration = length / 1000.0
             return lastDuration
         }
-    override val buffered get() = max(lastPosition, if (started) ahead?.ready(duration) ?: 0.0 else 0.0)
+    override val film get() = if (started) ahead?.ready(duration) else null
+    override val buffered get() = lastPosition + (film?.seconds ?: 0.0)
     /** VLC can keep reporting its "buffering" state while the picture is moving, so this means that its clock stopped. */
     override val buffering: Boolean
         get() {

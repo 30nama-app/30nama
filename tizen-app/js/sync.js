@@ -1,11 +1,34 @@
 /* The same history on this TV and on a phone. The phone app sends what it knows about the profile in use there; this answers with what
    the TV knew, and both keep the newest of each: where a title was left, its marks, hidden genres, and what was taken back.
+   First the phone sends only its profiles, {now, acct, people} (profiles.js, P.wire); the answer has those of the TV after both were put together.
+   Then follows one call for each profile, whoever is watching here or there.
    Asked for by the phone app through service/phone.js. Names, pictures, positions and marks only: never the account, a key or a stream link.
-     asked:  {now, acct, who: {main, name, color}, make, tap, items: [{id, p, r: {f, s, e, t, d, at}, m: {r, w, f, l, t, to, tw, tl}}], gone: {id: at}, hide: {slug: {n, t}}, off: {id: at}, asked, ai}
+     asked:  {now, acct, who: {main, k, name, color}, make, tap, items: [{id, p, r: {f, s, e, t, d, at}, m: {r, w, f, l, t, to, tw, tl}}], gone: {id: at}, hide: {slug: {n, t}}, titles: [{p, t}], off: {id: at}, asked, ai}
+     hide are genres and titles are hidden titles; off has when a mark was taken back, or with g: or t: before it a hidden genre or title
      ai is the list of picks from OpenAI, {t, about, items: [{p, w}], past: [name]}. The key is never part of this.
-     me is what else AI has for this profile (ai.js, A.mine): {w: {s, t}: the viewer's own words, k: what their choices say, v: {id: what was said about a title}}
+     me is what else AI has for this profile (ai.js, A.mine): {w: {s, t}: the viewer's own words, k: what their choices say, v: {id: what was said about a title},
+        o: {v, t}: "Use my taste", c: {t, q, talk, items}: the last question and its answer; an empty q means that it was closed}
+     find is what was searched for: {on: [{q, t}], off: {name: t}}; off are the ones that were cleared
      answer: the same without who, or {error: 'account' | 'profile'} */
 (function () {
+  /* ---------- recent searches, newest first, each with its own time so that two devices can put theirs together ---------- */
+  var KEPT = 20;
+  function searches() { // {name in small letters: {q, t}}, and when others were cleared
+    var a = N.store.get('recentSearches', []), l = N.store.get('searchLog', null) || {}, on = l.on || {}, out = {};
+    (a instanceof Array ? a : []).forEach(function (q, i) { if (typeof q === 'string' && q) out[q.toLowerCase()] = { q: q, t: num(on[q.toLowerCase()]) || KEPT - Math.min(i, KEPT - 1) }; }); // saved by an earlier version: older than any other
+    return { on: out, off: l.off || {} };
+  }
+  function keepSearches(x) {
+    var l = { on: {}, off: {} }, a = Object.keys(x.on).map(function (k) { return x.on[k]; }).sort(function (a, b) { return b.t - a.t; }).slice(0, KEPT);
+    a.forEach(function (s) { l.on[s.q.toLowerCase()] = s.t; });
+    Object.keys(x.off).sort(function (a, b) { return x.off[b] - x.off[a]; }).slice(0, 100).forEach(function (k) { l.off[k] = x.off[k]; });
+    N.store.set('recentSearches', a.map(function (s) { return s.q; })); N.store.set('searchLog', l);
+  }
+  N.recent = {
+    list: function () { var x = searches().on; return Object.keys(x).map(function (k) { return x[k]; }).sort(function (a, b) { return b.t - a.t; }).map(function (s) { return s.q; }); },
+    add: function (q) { var x = searches(), k = q.toLowerCase(); x.on[k] = { q: q, t: Date.now() }; delete x.off[k]; keepSearches(x); N.phone.nudge(); },
+    clear: function () { var x = searches(); Object.keys(x.on).forEach(function (k) { x.off[k] = Date.now(); }); x.on = {}; keepSearches(x); N.phone.nudge(); }
+  };
   var MAXITEMS = 900;
   function num(v) { v = Number(v); return isFinite(v) && v > 0 ? v : 0; }
   function str(v, max) { return v === undefined || v === null || typeof v === 'object' ? '' : String(v).slice(0, max || 200); }
@@ -34,8 +57,9 @@
     return { t: num(x.t), about: str(x.about, 300), items: x.items.slice(0, 30).map(function (i) { return { p: card(i.p), w: str(i.w, 240) }; }).filter(function (i) { return i.p; }), past: (x.past || []).slice(0, 80) };
   }
   function mine() {
-    var x = N.ai.mine(), v = {}; Object.keys(x.v).sort(function (a, b) { return x.v[b].t - x.v[a].t; }).slice(0, 60).forEach(function (id) { v[id] = x.v[id]; });
-    return { w: x.w, k: x.k, v: v };
+    var x = N.ai.mine(), v = {}; Object.keys(x.v).sort(function (a, b) { return x.v[b].t - x.v[a].t; }).slice(0, 150).forEach(function (id) { v[id] = x.v[id]; });
+    var c = N.ai.kept(); if (c) c = { t: num(c.t), q: str(c.q, 500), talk: c.talk, items: c.items.slice(0, 12).map(function (i) { return { p: card(i.p), w: str(i.w, 240) }; }).filter(function (i) { return i.p; }) };
+    return { w: x.w, k: x.k, v: v, o: x.o, c: c };
   }
   function place(id, prog, loc) {
     var a = prog[id], b = loc[id], at = a ? num(a.ts) : 0, bt = b ? num(b.at) : 0, r = bt > at ? b : a;
@@ -52,7 +76,7 @@
       if (r || m) items.push(x);
     });
     items.sort(function (x, y) { return Math.max((y.r || {}).at || 0, (y.m || {}).t || 0) - Math.max((x.r || {}).at || 0, (x.m || {}).t || 0); });
-    return { now: Date.now(), items: items.slice(0, MAXITEMS), gone: N.store.get('gone', {}), hide: b.hide, off: b.off, asked: b.asked, ai: picks(), me: mine() };
+    return { now: Date.now(), items: items.slice(0, MAXITEMS), gone: N.store.get('gone', {}), hide: b.hide, titles: Object.keys(b.titles).map(function (id) { return { p: card(b.titles[id].p), t: num(b.titles[id].t) }; }).filter(function (x) { return x.p; }).sort(function (x, y) { return y.t - x.t; }).slice(0, 300), off: b.off, asked: b.asked, ai: picks(), me: mine(), find: (function () { var x = searches(); return { on: Object.keys(x.on).map(function (k) { return x.on[k]; }), off: x.off }; })() };
   }
   // newest first wins; returns how many titles changed here
   function merge(q, shift) {
@@ -101,10 +125,16 @@
       if (!own) marks++;
       b.hide[slug] = { n: str(h.n, 60), t: at }; delete b.off['g:' + slug];
     });
-    Object.keys(q.off || {}).slice(0, 800).forEach(function (k) {
-      var at = when(q.off[k]), genre = k.slice(0, 2) === 'g:', id = genre ? k.slice(2) : k, box = genre ? b.hide : b.marks;
+    (q.titles instanceof Array ? q.titles : []).slice(0, 400).forEach(function (x) {
+      var p = x && card(x.p), at = x && when(x.t), own = p && good(p.id) ? b.titles[p.id] : null;
+      if (!p || !good(p.id) || !at || at <= (own ? num(own.t) : 0) || at <= num(b.off['t:' + p.id])) return;
+      if (!own) marks++;
+      b.titles[p.id] = { p: (own && own.p) || N.taste.slim(p), t: at }; delete b.off['t:' + p.id];
+    });
+    Object.keys(q.off || {}).slice(0, 1200).forEach(function (k) {
+      var at = when(q.off[k]), kind = k.slice(0, 2), apart = kind === 'g:' || kind === 't:', id = apart ? k.slice(2) : k, box = kind === 'g:' ? b.hide : kind === 't:' ? b.titles : b.marks;
       if (!good(id) || at <= num(b.off[k])) return;
-      if (genre) { if (box[id] && num(box[id].t) >= at) return; }
+      if (apart) { if (box[id] && num(box[id].t) >= at) return; }
       else if (box[id]) { // what was said after it was taken back stays
         touched.push(id); var m = box[id], t = N.taste.times(m), x = Object.assign({}, m, t);
         if (t.to <= at) { x.r = x.f = 0; x.to = at; } if (t.tw <= at) { x.w = 0; x.tw = at; } if (t.tl <= at) { x.l = 0; x.tl = at; }
@@ -121,11 +151,29 @@
     var me = q.me || {}, own1 = N.ai.mine(), told = 0, t1, x2;
     if (me.w && (t1 = when(me.w.t)) > (own1.w ? num(own1.w.t) : 0) + 1000) { own1.w = { s: str(me.w.s, 600), t: t1 }; told++; }
     if (me.k && (t1 = when(me.k.t)) > (own1.k ? num(own1.k.t) : 0) + 1000 && (x2 = N.ai.portrait(me.k, t1))) { own1.k = x2; told++; }
-    Object.keys(me.v || {}).slice(0, 100).forEach(function (id) {
+    Object.keys(me.v || {}).slice(0, 200).forEach(function (id) {
       var x = me.v[id], t = x && when(x.t); if (!good(id) || !(t > (own1.v[id] ? num(own1.v[id].t) : 0) + 1000) || !(x = N.ai.verdict(x, t))) return;
       own1.v[id] = x; told++;
     });
+    if (me.o && typeof me.o.v === 'boolean' && (t1 = when(me.o.t)) > (own1.o ? num(own1.o.t) : 0) + 1000) { own1.o = { v: me.o.v, t: t1 }; told++; }
     if (told) { N.ai.keepMine(own1); marks++; }
+    var c = me.c, kept = N.ai.kept();
+    if (c && (t1 = when(c.t)) > (kept ? num(kept.t) : 0) + 1000) {
+      N.ai.keepChat({ t: t1, q: str(c.q, 500), talk: (c.talk instanceof Array ? c.talk : []).slice(-4).map(function (x) { return { q: str(x && x.q, 500), a: (x && x.a instanceof Array ? x.a : []).slice(0, 12).map(function (n) { return str(n, 120); }) }; }),
+        items: (c.items instanceof Array ? c.items : []).slice(0, 12).map(function (i) { return { p: i && card(i.p), w: str(i && i.w, 240) }; }).filter(function (i) { return i.p && good(i.p.id); }) }); marks++;
+    }
+    var fd = q.find || {}, own2 = searches(), found = 0;
+    (fd.on instanceof Array ? fd.on : []).slice(0, 50).forEach(function (s) {
+      var name = str(s && s.q, 100).trim(), k = name.toLowerCase(), t = s && when(s.t), had = own2.on.hasOwnProperty(k) ? own2.on[k] : null;
+      if (!name || !t || t <= num(own2.off[k]) || (had && t <= had.t + 1000)) return;
+      own2.on[k] = { q: name, t: t }; delete own2.off[k]; if (!had) found++;
+    });
+    Object.keys(fd.off || {}).slice(0, 200).forEach(function (k) {
+      var t = when(fd.off[k]), had = own2.on.hasOwnProperty(k) ? own2.on[k] : null; if (!t || k.length > 100 || t <= num(own2.off[k]) || (had && had.t >= t)) return;
+      if (had) { delete own2.on[k]; found++; } own2.off[k] = t;
+    });
+    if (fd.on || fd.off) keepSearches(own2);
+    if (found) marks++;
     if (q.asked === true) b.asked = true; // titles were picked there, so they are not asked for here again
     function trim(m, max, t) { Object.keys(m).sort(function (x, y) { return t(m[y]) - t(m[x]); }).slice(max).forEach(function (k) { delete m[k]; }); }
     trim(prog, 300, function (x) { return num(x.ts); }); trim(loc, 100, function (x) { return num(x.at); }); trim(hist, 100, function (x) { return num(x.ts); }); trim(gone, 200, num);
@@ -137,13 +185,17 @@
   N.sync = function (q) {
     var P = N.profiles, who = q.who || {}, was = P.id, id = '', off, out;
     if (q.acct !== acct()) return { error: 'account' };
+    off = Date.now() - num(q.now); if (Math.abs(off) < 60000) off = 0; // one of the two clocks may be wrong
+    if (q.people) {
+      var met = P.meet(q.people, function (v) { v = num(v); return v ? Math.min(Date.now(), v + off) : 0; });
+      return { now: Date.now(), met: met, people: P.wire() };
+    }
     if (!who.main) {
-      var name = str(who.name, 20).trim(), find = function () { return P.all().filter(function (p) { return p.id && p.name.trim().toLowerCase() === name.toLowerCase(); })[0]; }, p = name && find();
-      if (!p && name && q.make && P.all().length < P.MAX) { P.save(null, name, P.COLORS.indexOf(who.color) >= 0 ? who.color : P.freeColor()); p = find(); }
+      var name = str(who.name, 20).trim(), p = P.by(str(who.k, 40), name);
+      if (!p && name && q.make && !P.gone(who.k) && P.all().length < P.MAX) { P.save(null, name, P.COLORS.indexOf(who.color) >= 0 ? who.color : P.freeColor()); p = P.by('', name); }
       if (!p) return { error: 'profile' };
       id = p.id;
     }
-    off = Date.now() - num(q.now); if (Math.abs(off) < 60000) off = 0; // one of the two clocks may be wrong
     if (id !== was) { P.id = id; N.taste.reload(); }
     try { out = dump(); out.n = merge(q, off); }
     finally { if (id !== was) { P.id = was; N.taste.reload(); } }

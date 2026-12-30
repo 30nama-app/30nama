@@ -1,4 +1,4 @@
-/* Taste (likes, not for me, watched) and the changing part of Home: carousel, this month / this year, streaming services, studios, awards, themes, picks.
+/* Taste (likes, dislikes, watched, hidden) and the changing part of Home: carousel, this month / this year, streaming services, studios, awards, themes, picks.
    Same rules as ios-app/Nama/Home/Discover.swift and Taste.swift. Lists are kept in localStorage for the week.
    Genre scoring adapted from 30nama-apps by thesaikodelik (MIT, see js/lib/30nama-apps-LICENSE.txt). */
 (function () {
@@ -53,7 +53,7 @@
   function allBooks() { return allMem || (allMem = N.store.get('taste', {}) || {}); }
   function book() {
     var all = allBooks(), b = all[uid()] || (N.isLoggedIn() ? all.guest : null) || {}; // titles picked as a guest move along with the first sign-in
-    return { marks: Object.assign({}, b.marks), asked: !!b.asked, hide: Object.assign({}, b.hide), off: Object.assign({}, b.off), imp: !!(all[uid()] && all[uid()].imp) };
+    return { marks: Object.assign({}, b.marks), asked: !!b.asked, hide: Object.assign({}, b.hide), titles: Object.assign({}, b.titles), off: Object.assign({}, b.off), imp: !!(all[uid()] && all[uid()].imp) };
   }
   function putBook(b) {
     var all = allBooks(), ks = Object.keys(b.marks);
@@ -83,12 +83,13 @@
     if (m.r || m.w || m.f || m.l) { b.marks[id] = m; delete b.off[id]; } else { delete b.marks[id]; b.off[id] = m.t; } // off: when it was taken back, for a phone that still has it
     putBook(b);
   }
-  // "Don't show": titles (rating below 0) and whole genres. They leave every suggestion; Search and Browse show them dimmed.
+  // Hidden titles ({id: {p, t}}) and whole genres. They leave every suggestion. A hidden title is then only found by searching, dimmed; a hidden genre stays in Browse, dimmed.
+  // Hiding has nothing to do with the opinion: a title that is only disliked is still shown, but never picked for the viewer.
   var hid = null;
   function hides() {
     if (hid && hid.u === uid()) return hid;
-    var b = book(); hid = { u: uid(), ids: {}, genres: b.hide, any: Object.keys(b.hide).length > 0 };
-    Object.keys(b.marks).forEach(function (k) { if (b.marks[k].r < 0) hid.ids[k] = 1; });
+    var b = book(); hid = { u: uid(), ids: b.titles, nope: {}, genres: b.hide, any: Object.keys(b.hide).length > 0 };
+    Object.keys(b.marks).forEach(function (k) { if (b.marks[k].r < 0) hid.nope[k] = 1; });
     return hid;
   }
   // '' when shown, else what was hidden: 'title' or the genre's name
@@ -98,13 +99,16 @@
     if (h.any) (p.genre || []).forEach(function (x) { if (x && !g && h.genres[x.slug]) g = x.name || h.genres[x.slug].n; });
     return g || '';
   };
+  T.titleHidden = function (id) { return !!hides().ids[id]; };
+  T.unwanted = function (p) { return !!T.hidden(p) || !!hides().nope[p && p.id]; }; // not for a list of picks
+  T.hideTitle = function (post, on) { var b = book(), id = String(post.id), t = Date.now(); if (on) { b.titles[id] = { p: slim(post), t: t }; delete b.off['t:' + id]; } else { delete b.titles[id]; b.off['t:' + id] = t; } putBook(b); };
   T.genreHidden = function (slug) { return !!hides().genres[slug]; };
   T.hideGenre = function (slug, name, on) { var b = book(), t = Date.now(); if (on) { b.hide[slug] = { n: name, t: t }; delete b.off['g:' + slug]; } else { delete b.hide[slug]; b.off['g:' + slug] = t; } putBook(b); };
   T.book = book; T.slim = slim; // for sync.js and ai.js
   T.keep = function (b) { quiet = true; try { putBook(b); } finally { quiet = false; } }; // from a phone, so no phone has to fetch it
   T.hiddenList = function () {
     var b = book(), out = Object.keys(b.hide).map(function (k) { return { slug: k, name: b.hide[k].n, t: b.hide[k].t }; });
-    Object.keys(b.marks).forEach(function (k) { if (b.marks[k].r < 0) out.push({ post: b.marks[k].p, t: b.marks[k].t }); });
+    Object.keys(b.titles).forEach(function (k) { out.push({ post: b.titles[k].p, t: b.titles[k].t }); });
     return out.sort(function (x, y) { return (x.post ? 1 : 0) - (y.post ? 1 : 0) || y.t - x.t; });
   };
   T.asked = function () { return book().asked; };
@@ -163,17 +167,17 @@
 
   // what has been learned: how much each genre and kind is liked, from -1 to 1
   function profile(favorites) {
-    var P = { genres: {}, kinds: {}, seen: {}, disliked: {}, anchors: [] }, sig = {}, marks = book().marks, hist = N.store.get('history', {});
+    var P = { genres: {}, kinds: {}, seen: {}, anchors: [] }, sig = {}, marks = book().marks, hist = N.store.get('history', {});
     Object.keys(hist).forEach(function (id) {
       var h = hist[id], r = N.progress.get(id), f = r && r.duration ? r.time / r.duration : 0.5, series = opts(h.post).is_series, days = (Date.now() - h.ts) / DAY;
       P.seen[id] = 1;
       sig[id] = { p: h.post, w: f >= 0.6 || (series && f >= 0.3) ? 1.5 : f < 0.1 && days > 14 && !series ? -0.5 : 0.3, t: h.ts };
     });
     ['wpLocal', 'wpServer'].forEach(function (k) { Object.keys(N.store.get(k, {})).forEach(function (id) { P.seen[id] = 1; }); });
+    Object.keys(hides().ids).forEach(function (id) { P.seen[id] = 1; }); // hiding says nothing about genres
     (favorites || []).forEach(function (p, i) { P.seen[p.id] = 1; sig[p.id] = { p: p, w: 3, t: Date.now() - (i + 1) * 7 * DAY, liked: true }; });
     Object.keys(marks).forEach(function (id) {
       var m = marks[id], o = T.opinionOf(m), s0 = sig[id];
-      if (m.r < 0) P.disliked[id] = 1;
       if (m.r || m.w || m.f) P.seen[id] = 1;
       sig[id] = { p: m.p, w: o === 'nope' ? -3 : o === 'love' ? 3 : o === 'like' ? 2 : Math.max(s0 ? s0.w : 0, 1), t: m.t, liked: o === 'love' || o === 'like' || (!o && !!s0 && !!s0.liked) };
     });
@@ -199,14 +203,16 @@
   }
 
   /* ---------- lists ---------- */
-  var D = N.discover = { slim: slim }, VER = 2, THEMES = 6, STUDIOS = 4, PER = 14, KEEP = 40;
+  var D = N.discover = { slim: slim }, VER = 2, LOOK = 2, THEMES = 6, STUDIOS = 4, PER = 14, KEEP = 40;
   var cache = null, home = {}, running = false, again = false, started = false, fails = 0, noCharts = false, allowed = null, subs = [], saveT = null;
   function month() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1); }
   function thisYear() { return new Date().getFullYear(); }
   function season() { return thisYear() - (new Date().getMonth() < 2 ? 1 : 0); } // in January and February "this year" still includes last year's titles
   function open() {
     if (!cache) cache = unpack(N.store.get('disc', null));
-    if (!cache || cache.v !== VER || cache.lang !== N.lang) cache = { v: VER, lang: N.lang, week: 0, slot: 0, lists: {}, found: cache && cache.lang === N.lang ? cache.found : {}, heroes: {}, last: [] };
+    if (!cache || cache.v !== VER || cache.lang !== N.lang) cache = { v: VER, lang: N.lang, week: 0, slot: 0, lists: {}, found: cache && cache.lang === N.lang ? cache.found : {}, heroes: {}, last: [], look: cache && cache.look };
+    // titles are looked up in a better way since LOOK was raised: what was not found before is asked for again
+    if (cache.look !== LOOK) { Object.keys(cache.found).forEach(function (k) { if (!cache.found[k].p) delete cache.found[k]; }); cache.look = LOOK; }
     if (cache.week !== weekNow()) {
       cache.week = weekNow();
       Object.keys(cache.lists).forEach(function (k) {
@@ -219,7 +225,7 @@
   }
   // on disk every title is kept once and lists only name it, so longer lists still fit
   function pack() {
-    var o = { v: cache.v, lang: cache.lang, week: cache.week, slot: cache.slot, heroes: cache.heroes, last: cache.last, posts: {}, lists: {}, found: {} };
+    var o = { v: cache.v, look: cache.look, lang: cache.lang, week: cache.week, slot: cache.slot, heroes: cache.heroes, last: cache.last, posts: {}, lists: {}, found: {} };
     function id(p) { if (!o.posts[p.id]) o.posts[p.id] = p; return p.id; }
     Object.keys(cache.lists).forEach(function (k) { o.lists[k] = { t: cache.lists[k].t, p: cache.lists[k].p.map(id) }; });
     Object.keys(cache.found).forEach(function (k) { var f = cache.found[k]; o.found[k] = { t: f.t, p: f.p ? id(f.p) : 0 }; });
@@ -274,24 +280,40 @@
   }
 
   function imdbId(p) { var i = p.score && p.score.imdb, m = /tt\d{6,10}/.exec(String((i && i.link) || p.imdb_id || '')); return m ? m[0] : ''; }
+  // What to ask 30nama when a title is not among the first results. Its names end with the year ("Frankenstein 2025"), which helps
+  // when many share the name. It may also write one differently: "500 Days of Summer", "The Godfather: Part II", "Ford v. Ferrari".
+  function otherNames(title, y, many) {
+    var parts = title.split(/[():]/).map(function (s) { return s.trim(); }), words = N.tmdb._norm(title).split(' '), out = many && y ? [title + ' ' + y] : [];
+    if (parts.length > 1) out = out.concat(parts.filter(function (s) { return s.length > 3; }));
+    var long = words.reduce(function (a, b) { return b.length > a.length ? b : a; });
+    if (words.length > 1 && long.length > 5) out.push(long);
+    // other signs in the name: "WALL·E 2008" for WALL-E has "E 2008" in it, and "Thunderbolts" has no star
+    if (words.join(' ') !== title.toLowerCase()) { if (y) out.push(words[words.length - 1] + ' ' + y); if (words.length === 1) out.push(words[0]); }
+    return out;
+  }
   // one title by name, checked against its IMDb number when both sides have one; matches are remembered for weeks
-  function find(title, y, series, id, now) {
-    var key = title + '|' + y + '|' + (series ? 1 : 0), c = open(), f = c.found[key], norm = N.tmdb._norm, strip = N.tmdb._stripYear;
+  function fkey(it) { return it.t + '|' + it.y + '|' + (it.s ? 1 : 0); }
+  function find(title, y, series, id, now, again) {
+    var key = title + '|' + y + '|' + (series ? 1 : 0), c = open(), f = !again && c.found[key], norm = N.tmdb._norm, strip = N.tmdb._stripYear;
     if (f && (f.p || Date.now() - f.t < 2 * DAY)) return Promise.resolve(f.p || null);
-    return get('search', { query: title, streamonly: 0, page: 1 }, now).then(function (r) {
+    var names = [title];
+    function ask(i) { return get('search', { query: names[i], streamonly: 0, page: 1 }, now).then(function (r) {
       var want = norm(title), best = null, bs = -1;
       postsOf(r).forEach(function (p) {
         if (!!opts(p).is_series !== !!series || !shown(p)) return;
         var pid = id && imdbId(p); if (pid) { if (pid === id) { best = p; bs = 1e6; } return; }
         var py = year(p); if (y && py && Math.abs(py - y) > 1) return;
         var en = (p.title && p.title.english) || '', exact = norm(strip(en)) === want || norm(en) === want, s = exact ? 1 : N.tmdb._sim(strip(en), title);
-        if (s < 0.8) return;
+        if (i ? !exact : s < 0.8) return; // the wider second searches must give the very name
         s = (exact ? 100 : 0) + log10(1 + saves(p));
         if (s > bs) { bs = s; best = p; }
       });
+      if (!best && !i) names = names.concat(otherNames(title, y, postsOf(r).length >= 20));
+      if (!best && i + 1 < names.length) return ask(i + 1);
       c.found[key] = { t: Date.now(), p: best ? slim(best) : 0 };
       return best;
-    });
+    }); }
+    return ask(0);
   }
   function findAll(items) {
     var out = [];
@@ -340,14 +362,14 @@
     return x ? x.p : null;
   }
   // by the listed name, then by the English name (JustWatch lists some anime under the Japanese one)
-  function match(it, now) {
+  function match(it, now, again) {
     var known = pooled(it); if (known) return Promise.resolve(known);
-    return find(it.t, it.y, it.s, it.i, now).then(function (p) {
+    return find(it.t, it.y, it.s, it.i, now, again).then(function (p) {
       if (p || !it.i) return p;
       return fetch('https://v3-cinemeta.strem.io/meta/' + (it.s ? 'series' : 'movie') + '/' + it.i + '.json').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }).then(function (j) {
         var n = j && j.meta && j.meta.name;
-        return n && N.tmdb._norm(n) !== N.tmdb._norm(it.t) ? find(n, it.y, it.s, it.i, now) : null;
-      });
+        return n && N.tmdb._norm(n) !== N.tmdb._norm(it.t) ? find(n, it.y, it.s, it.i, now, again) : null;
+      }).then(function (p) { if (p) open().found[fkey(it)] = { t: Date.now(), p: slim(p) }; return p; }, function (e) { delete open().found[fkey(it)]; throw e; });
     });
   }
   // For Search: every title kept from Home's lists, and the bundled award and studio titles, which 30nama is asked for only when one is chosen.
@@ -413,7 +435,7 @@
     function trim() { c.left = c.left.filter(function (it) { return drop.indexOf(it) < 0; }); return got; }
     c.left.forEach(function (it) {
       if (got.length >= 42) return;
-      var f = open().found[it.t + '|' + it.y + '|' + (it.s ? 1 : 0)], p = (f && f.p) || pooled(it); if (p) give(it, p);
+      var f = open().found[fkey(it)], p = (f && f.p) || pooled(it); if (p) give(it, p);
     });
     trim();
     if (got.length || !c.left.length || turn > 3) return Promise.resolve(got);
@@ -424,12 +446,33 @@
       trim(); return got.length ? got : nextPart(c, turn + 1);
     });
   }
+  function absent(it) {
+    return { id: 'none:' + it.t + '|' + it.y, absent: true, title: { english: it.t + (it.y ? ' ' + it.y : '') }, info: { year: it.y || '' }, options: { is_series: !!it.s },
+      image: { poster: { jpg: { medium: it.i ? 'https://images.metahub.space/poster/medium/' + it.i + '/img' : '' } } } };
+  }
+  // A listed title by its known name and poster, until 30nama's own is there. `coming()` gives that one, or an absent title.
+  function coming(it) {
+    var o = absent(it), work = null; o.id = 'wait:' + it.t + '|' + it.y; o.absent = false;
+    o.coming = function () { return work || (work = match(it, true).then(function (p) { save(); return p || absent(it); }, function (e) { work = null; throw e; })); };
+    return o;
+  }
+  // One page of a list whose names are known beforehand: it shows at once, and each title is looked up on 30nama while it is on screen.
+  // What was found before is used as it is, and asked for again in the background when that was long ago.
   function resolve(l, page, n) {
-    return Promise.all(l.slice((page - 1) * n, page * n).map(function (it) { return match(it, true); })).then(function (ps) {
-      // who was honoured and when, by title: a series often stands for several people
-      var notes = {}, at = (page - 1) * n;
-      ps.forEach(function (p, i) { var it = l[at + i]; if (p && it.p) (notes[p.id] = notes[p.id] || []).push(it.p + ' · ' + it.h); });
-      save(); return { notes: notes, posts: uniq(ps.filter(Boolean)), pages: Math.max(1, Math.ceil(l.length / n)) }; });
+    var at = {}, all = [], notes = {};
+    // each title once, with who was honoured and when: a series often stands for several people
+    l.forEach(function (it) {
+      var k = N.tmdb._norm(it.t) + (it.s ? '|s' : '|' + (it.y || it.h)), o = at[k];
+      if (!o) { o = at[k] = { it: it, who: [] }; all.push(o); }
+      if (it.p) o.who.push(it.p + ' · ' + it.h);
+    });
+    var ps = all.slice((page - 1) * n, page * n).map(function (o) {
+      var it = o.it, f = open().found[fkey(it)], p = (f && f.p) || pooled(it) || (f ? absent(it) : coming(it));
+      if (f && Date.now() - f.t > (f.p ? 30 : 2) * DAY) match(it, false, true).then(save, function () {});
+      if (o.who.length) notes[p.id] = (notes[p.id] || []).concat(o.who);
+      return p;
+    });
+    return Promise.resolve({ notes: notes, posts: uniq(ps), pages: Math.max(1, Math.ceil(all.length / n)) });
   }
 
   /* ---------- awards ---------- */
@@ -550,7 +593,7 @@
   // one page of an award, or of a year across all awards
   D.awardPage = function (o, tab, page) {
     var a = o.id && award(o.id), l = a ? entries(a).map(entry(a)) : nominees(Number(o.year));
-    if (a && a.sub && page === 1) readNews([['awards', a, 7 * DAY, readAward]], 1); // for the next time it is opened
+    if (a && page === 1) readNews([['awards', a, 7 * DAY, readAward]], 1); // for the next time it is opened
     return resolve(tab === 'winners' ? l.filter(won) : l, page, 7);
   };
   // another year every day, in an order that visits all of them
@@ -665,7 +708,7 @@
     }
     return m.then(function (ps) {
       var P = taste();
-      return uniq(ps).filter(function (p) { return shown(p) && String(p.id) !== String(post.id) && !T.hidden(p) && !T.watched(p.id); })
+      return uniq(ps).filter(function (p) { return shown(p) && String(p.id) !== String(post.id) && !T.unwanted(p) && !T.watched(p.id); })
         .map(function (p, i) { return { p: p, s: P.fit(slugs(p)) + 0.1 * (quality(p) - 7) - 0.06 * i }; }).sort(function (a, b) { return b.s - a.s; }).slice(0, n).map(function (x) { return x.p; });
     });
   };

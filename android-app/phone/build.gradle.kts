@@ -6,7 +6,7 @@ plugins {
     alias(libs.plugins.kotlin.serialization)
 }
 
-val appVersion = "1.9.0" // the same as the iPhone app
+val appVersion = "1.16.0" // the same as the iPhone app
 // The owner's signing key stays outside git. Without it, build the debug version.
 val signing = rootProject.file("../private/android-signing.properties").takeIf { it.exists() }?.let { file -> Properties().apply { file.inputStream().use(::load) } }
 
@@ -40,6 +40,7 @@ android {
     lint { disable += "InvalidFragmentVersionForActivityResult" } // there are no fragments in this app
     // The iPhone app's own list of themes and award winners, so there is no third copy to keep in step.
     sourceSets["main"].assets.directories += layout.buildDirectory.dir("catalogue").get().asFile.path
+    sourceSets["main"].assets.directories += layout.buildDirectory.dir("rules").get().asFile.path
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -66,4 +67,17 @@ val catalogue by tasks.registering(Copy::class) {
     from(rootProject.file("../ios-app/Nama/Resources/Catalogue.json"))
     into(layout.buildDirectory.dir("catalogue"))
 }
-tasks.named("preBuild") { dependsOn(catalogue) }
+// What AI is told, taken from the iPhone app as well.
+val rules by tasks.registering {
+    val source = rootProject.file("../ios-app/Nama/Ask/Ask.swift")
+    val target = layout.buildDirectory.file("rules/Rules.json")
+    inputs.file(source)
+    outputs.file(target)
+    doLast {
+        val found = Regex("static let (\\w+)Rules = \"\"\"\\n(.*?)\\n *\"\"\"", RegexOption.DOT_MATCHES_ALL).findAll(source.readText())
+            .associate { it.groupValues[1] to it.groupValues[2].trimIndent() }
+        check(found.keys == setOf("ask", "pick", "title", "know")) { "Ask.swift no longer has the four texts for AI: ${found.keys}" }
+        target.get().asFile.writeText(groovy.json.JsonOutput.toJson(found))
+    }
+}
+tasks.named("preBuild") { dependsOn(catalogue, rules) }

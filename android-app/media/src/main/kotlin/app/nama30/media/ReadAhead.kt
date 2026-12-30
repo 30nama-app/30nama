@@ -35,6 +35,9 @@ import kotlin.concurrent.withLock
 import kotlin.math.max
 import kotlin.math.min
 
+/** What is ready after the place the player reads: seconds of film and bytes, how many bytes fit, and bytes a second that arrive and that the film needs. */
+class Ready(val seconds: Double, val bytes: Long, val limit: Long, val speed: Double, val need: Double) { val slow get() = speed > 0 && speed < need }
+
 /**
  * Downloads a direct file ahead for both players, which by themselves keep a few seconds of a large film.
  * ExoPlayer reads it through [AheadSource], VLC from a small server on this device. Everything stays in memory and is gone
@@ -48,6 +51,10 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         private const val SHORT = 60.0
         private const val SETTLE = 20_000L
         private const val LEAST = 48L shl 20
+        /** The server limits each connection, so a very large film needs more of them. Others stay at the first three. */
+        private const val USUAL = 3
+        private const val TOP = 8
+        private const val MEMORY = 1536L shl 20
         /** Times that a player could not use a file through here; after two, files are opened directly until the app restarts. */
         @Volatile var misses = 0
         private fun now() = SystemClock.elapsedRealtime()
@@ -94,14 +101,22 @@ class ReadAhead private constructor(context: Context, private val original: Stri
     private var main: Reader? = null
     private var position = 0L
     private var last = 0
-    private var lines = 3
+    private var lines = USUAL
+    private var running = 0
+    /** When to try one more connection, and how long to leave it after a refusal. */
+    private var more = now() + 2000
+    private var pause = 5000L
+    private var got = 0L
+    private var since = now()
+    private var speed = 0.0
     private var fails = 0
     private var rest = 0L
     private var time = 0.0
     private var duration = 0.0
     private var updated = 0L
     private var jumped = now()
-    private var most = 1L shl 30
+    private var most = MEMORY
+    private var warned = 0L
     private var bad = false
     private var gone = false
     private var server: ServerSocket? = null
@@ -120,9 +135,9 @@ class ReadAhead private constructor(context: Context, private val original: Stri
     }
     init {
         application.registerComponentCallbacks(pressure)
-        repeat(3) { line -> thread(name = "read-ahead-$line", isDaemon = true) { work(line) } }
+        repeat(TOP) { line -> thread(name = "read-ahead-$line", isDaemon = true) { work() } }
     }
-    private fun shrink() = lock.withLock { most = max(LEAST, min(most, kept) / 2); space.signalAll() }
+    private fun shrink() = lock.withLock { most = max(LEAST, min(most, kept) / 2); warned = now(); space.signalAll() }
 
     val broken get() = lock.withLock { bad }
     /** Tells how far the picture is; called often, also while paused. */
@@ -131,10 +146,16 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         updated = now()
         this.time = time
         this.duration = duration
+        if (running == 0) { got = 0; since = now() } else if (now() - since >= 1000) {
+            val passed = got * 1000.0 / (now() - since)
+            speed = if (speed == 0.0) passed else speed * 0.7 + passed * 0.3
+            got = 0; since = now()
+        }
         space.signalAll()
     }
-    /** The second up to which the film is ready. */
-    fun ready(duration: Double): Double = lock.withLock {
+    /** Counted from the bytes, because the place in the file does not tell the time: some scenes are larger. */
+    fun ready(duration: Double): Ready? = lock.withLock {
+        if (duration <= 0) return null
         var index = (position / PART).toInt()
         var end = position
         while (true) {
@@ -144,7 +165,8 @@ class ReadAhead private constructor(context: Context, private val original: Stri
             if (part.count < part.size) break
             index++
         }
-        end.toDouble() / size * duration
+        val need = size / duration
+        Ready((end - position) / need, end - position, limit(room()), speed, need)
     }
     fun stop() {
         lock.withLock {
@@ -162,8 +184,9 @@ class ReadAhead private constructor(context: Context, private val original: Stri
     // Downloading
 
     private val kept get() = parts.values.sumOf { it.size.toLong() }
-    /** A third of what the device has free, up to 1 GB. */
+    /** A third of what the device has free, up to 1.5 GB, for a while less when Android asks for memory. */
     private fun room(): Long {
+        if (most < MEMORY && now() - warned > 30_000) { most = min(MEMORY, most * 2); warned = now() }
         if (now() - measured > 1000) {
             measured = now()
             free = if (Build.VERSION.SDK_INT >= 27) ActivityManager.MemoryInfo().also(manager::getMemoryInfo).let { if (it.lowMemory) 0 else it.availMem }
@@ -177,8 +200,7 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         if (duration <= 0) return min(top, 64.0 * (1 shl 20)).toLong() // the length is not known yet
         val rate = size / duration
         val seconds = if (now() - jumped < SETTLE) SHORT else FULL
-        // The player itself already holds what lies between the picture and that place.
-        return min(top, max(4.0 * PART, max(SHORT * rate, min(seconds * rate, (time + seconds) * rate - position)))).toLong()
+        return min(top, max(4.0 * PART, seconds * rate)).toLong()
     }
     private fun others() = readers.filter { it !== main && it.end > it.at }.map { (it.at / PART).toInt() }
     private fun wanted(index: Int) = index in (position / PART).toInt()..last || index in others()
@@ -199,21 +221,30 @@ class ReadAhead private constructor(context: Context, private val original: Stri
             val next = part ?: try {
                 val size = min(PART.toLong(), size - index.toLong() * PART).toInt()
                 Part(size, Memory(size)).also { parts[index] = it }
-            } catch (_: OutOfMemoryError) { most = max(LEAST, kept / 2); return null }
+            } catch (_: OutOfMemoryError) { most = max(LEAST, kept / 2); warned = now(); return null }
             next.loading = true
             next.used = now()
             return index
         }
         return null
     }
-    private fun work(line: Int) {
+    /** One connection more while less than a minute is ready. */
+    private fun grow() {
+        if (lines >= TOP || now() < more) return
+        var index = (position / PART).toInt()
+        var filled = 0L
+        while (true) { val part = parts[index++] ?: break; filled += part.count; if (part.count < part.size) break }
+        if (lines < USUAL || duration > 0 && filled < SHORT * size / duration) { lines++; more = now() + 2000; space.signalAll() }
+    }
+    private fun work() {
         val chunk = ByteArray(64 shl 10)
         while (true) {
             val index = lock.withLock {
                 var next: Int? = null
                 while (!gone) {
-                    if (line < lines && !bad && now() >= rest) next = pick()
-                    if (next != null) break
+                    grow()
+                    if (running < lines && !bad && now() >= rest) next = pick()
+                    if (next != null) { running++; break }
                     space.await(500, TimeUnit.MILLISECONDS)
                 }
                 next
@@ -222,15 +253,15 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         }
     }
     private fun fetch(index: Int, chunk: ByteArray) {
-        val from = lock.withLock { parts[index]?.count ?: return }
+        val from = lock.withLock { parts[index]?.count ?: run { running--; return } }
         val start = index.toLong() * PART
         var connection: HttpURLConnection? = null
-        var refused = false
+        var status = 206
         var whole = false
         try {
             connection = connect(address, "bytes=${start + from}-${min(size, start + PART) - 1}")
-            refused = connection.responseCode != 206
-            if (!refused) {
+            status = connection.responseCode
+            if (status == 206) {
                 address = connection.url.toString()
                 val stream = connection.inputStream
                 while (true) {
@@ -242,6 +273,7 @@ class ReadAhead private constructor(context: Context, private val original: Stri
                             val length = min(read, part.size - part.count)
                             part.memory.buffer.duplicate().apply { position(part.count) }.put(chunk, 0, length)
                             part.count += length
+                            got += length
                             data.signalAll()
                             true
                         }
@@ -253,14 +285,25 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         } catch (_: IOException) { whole = false } catch (_: RuntimeException) { whole = false }
         if (!whole) try { connection?.disconnect() } catch (_: Exception) {}
         lock.withLock {
+            running--
             val part = parts[index] ?: return
             part.loading = false
             if (part.count >= part.size) fails = 0
             else if (!gone && wanted(index)) {
-                // Some servers allow one connection only. A link can also run out, so then the first address is asked again.
-                if (refused && lines > 1) lines = 1 else { fails++; if (refused) address = original }
+                // A server that is busy for a moment (502) only gets the same question again. 503 and the 400s mean too many
+                // connections, sometimes only until it has noticed that older ones are closed, so one more is tried again later.
+                val refused = status != 206 && (status < 500 || status == 503)
+                val alone = running == 0
+                val first = now() >= rest // several connections that break together are one failure
+                if (refused) {
+                    lines = max(1, running)
+                    if (first) pause = min(120_000, pause * 2)
+                    more = now() + pause
+                    if (alone) address = original // or the link has run out
+                }
+                if (first && (alone || status == 206)) fails++
                 if (fails > 8) { bad = true; data.signalAll() }
-                rest = now() + min(4000, 250L * (fails + 1))
+                rest = max(rest, now() + if (alone || status == 206) min(4000L, 250L * (fails + 1)) else 300L)
             }
             space.signalAll()
         }
@@ -308,7 +351,7 @@ class ReadAhead private constructor(context: Context, private val original: Stri
         // A player also asks again for a place it already had; only a place that is not joined to what is ready is a jump.
         val near = (min(reader.at, position) / PART).toInt()
         val far = (max(reader.at, position) / PART).toInt()
-        if (far - near > 2 && (near until far).any { index -> parts[index].let { it == null || it.count < it.size } }) jumped = now()
+        if (far - near > 2 && (near until far).any { index -> parts[index].let { it == null || it.count < it.size } }) { jumped = now(); pause = 5000 }
         main = reader
         position = min(reader.at, size - 1)
         space.signalAll()

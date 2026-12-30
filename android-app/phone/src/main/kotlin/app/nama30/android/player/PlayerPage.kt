@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -77,6 +78,7 @@ import app.nama30.android.core.Prefs
 import app.nama30.android.home.EpisodeLabel
 import app.nama30.android.home.EpisodeStill
 import app.nama30.android.home.EpisodeStills
+import app.nama30.android.tv.TVLink
 import app.nama30.android.ui.Busy
 import app.nama30.android.ui.Check
 import app.nama30.android.ui.Glyph
@@ -87,6 +89,7 @@ import app.nama30.android.ui.Section
 import app.nama30.android.ui.Stepper
 import app.nama30.android.ui.SubtitleStyle
 import app.nama30.android.ui.Theme
+import app.nama30.android.ui.clock
 import app.nama30.media.EngineKind
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -97,11 +100,11 @@ private enum class Panel(@DrawableRes val icon: Int, private val en: String, pri
     SPEED(R.drawable.ic_speed, "Speed", "سرعت"), EPISODES(R.drawable.ic_list, "Episodes", "قسمت‌ها");
     fun title(store: AppStore) = store.tr(en, fa)
 }
-private fun clock(seconds: Double): String {
-    val s = if (seconds.isFinite()) max(0, seconds.toInt()) else 0
-    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
-}
 private fun times(speed: Float) = (if (speed == speed.toInt().toFloat()) speed.toInt().toString() else speed.toString()) + "×"
+private fun rate(bytes: Double) = "${Math.round(bytes * 8 / 1_000_000)} Mbit/s"
+private fun PlayerModel.megabytes() = ready?.let { " (${it.bytes / 1_048_576} MB)" } ?: ""
+private fun PlayerModel.readyText(store: AppStore) =
+    if (playingDownload || loading || buffered < elapsed + 1) "" else "  ·  " + clock(buffered - elapsed) + " " + store.tr("ready", "آماده") + megabytes()
 /** The usual name of a resolution: a wide 1920×800 film is 1080p. */
 private fun PlayerModel.resolution() = max(actualHeight, listOf(4320, 2160, 1440, 1080, 720, 576, 480, 360).firstOrNull { actualWidth in (it * 16 / 9 - 16)..(it * 16 / 9 + 16) } ?: 0)
 
@@ -147,6 +150,23 @@ fun PlayerPage(model: PlayerModel, activity: PlayerActivity) {
         if (still) { if (visible) Controls(model, activity, scrub, { scrub = it; touched++ }, { touched++ }) { panel = it } }
         else AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut()) { Controls(model, activity, scrub, { scrub = it; touched++ }, { touched++ }) { panel = it } }
         if (model.loading || model.waiting) Busy(Modifier.align(Alignment.Center), if (activity.small) 24.dp else 48.dp)
+        model.goal?.takeIf { !activity.small }?.let { goal ->
+            // One longer wait: how far it is, and why it is needed.
+            Column(Modifier.align(Alignment.Center).offset(y = (-84).dp).background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                val now = clock((model.ready?.seconds ?: 0.0).coerceAtMost(goal))
+                Text(store.tr("$now of ${clock(goal)} ready", "$now از ${clock(goal)} آماده"), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                model.ready?.takeIf { it.slow }?.let {
+                    Text(store.tr("Your download: ${rate(it.speed)}. This film needs ${rate(it.need)}.", "سرعت دانلود: ${rate(it.speed)}، نیاز این فیلم: ${rate(it.need)}"), color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+                }
+            }
+        }
+        val moving = activity.moving
+        val refused = activity.movingProblem
+        if ((moving || refused != null) && !activity.small) Row(Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.displayCutout).padding(start = 20.dp, end = 20.dp, top = 72.dp).background(Color(0xF22A2A31), RoundedCornerShape(22.dp))
+            .heightIn(min = 44.dp).padding(horizontal = 18.dp, vertical = 10.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            if (moving) Busy(size = 18.dp) else Glyph(R.drawable.ic_error, size = 20.dp)
+            Text(if (moving) store.tr("Opening on the TV…", "باز کردن در تلویزیون…") else refused.orEmpty(), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+        }
         model.problem?.takeIf { !activity.small }?.let { problem ->
             Column(Modifier.align(Alignment.Center).padding(16.dp).widthIn(max = 460.dp).background(Color.Black.copy(alpha = 0.9f), RoundedCornerShape(14.dp)).padding(20.dp),
                 Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
@@ -185,6 +205,7 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
                 val notes = listOfNotNull(if (model.post.isSeries) model.episode.label else null, if (model.offline || model.playingDownload) store.tr("Downloaded", "دانلود شده") else null)
                 if (notes.isNotEmpty()) Text(notes.joinToString(" · "), color = Theme.quiet, fontSize = 12.sp)
             }
+            if (TVLink.connected && model.problem == null) IconButton(R.drawable.ic_tv, store.tr("Play on TV", "پخش در تلویزیون"), enabled = !activity.moving) { activity.moveToTV() }
             if (activity.canShrink) IconButton(R.drawable.ic_picture_in_picture_alt, store.tr("Picture in Picture", "تصویر در تصویر")) { activity.shrink() }
             IconButton(R.drawable.ic_cast, store.tr("Cast Screen", "نمایش روی تلویزیون")) { activity.castScreen() }
         }
@@ -223,7 +244,7 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
                 for (panel in Panel.entries) if (panel != Panel.EPISODES || model.post.isSeries) {
-                    val label = if (panel == Panel.QUALITY && model.actualHeight > 0) "${model.resolution()}p" else if (panel == Panel.SPEED) times(model.speed) else panel.title(store)
+                    val label = if (panel == Panel.QUALITY && model.actualHeight > 0) "${model.resolution()}p" + model.readyText(store) else if (panel == Panel.SPEED) times(model.speed) else panel.title(store)
                     val name = panel.title(store)
                     Row(Modifier.clickable { onPanel(panel) }.heightIn(min = 44.dp).padding(horizontal = 4.dp).semantics { contentDescription = name }, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
                         Glyph(panel.icon, size = 20.dp)
@@ -256,7 +277,11 @@ private fun ColumnScope.Content(panel: Panel, model: PlayerModel, activity: Play
         Panel.QUALITY -> {
             Section {
                 if (model.actualHeight > 0) Line(store.tr("Currently Playing", "در حال پخش"), value = "${model.resolution()}p")
-                if (!model.playingDownload && model.buffered > model.elapsed) Line(store.tr("Ready", "آماده"), value = clock(model.buffered - model.elapsed))
+                if (!model.playingDownload && model.buffered > model.elapsed) Line(store.tr("Ready", "آماده"), value = clock(model.buffered - model.elapsed) + model.megabytes())
+                model.ready?.takeIf { it.speed > 0 }?.let {
+                    Line(store.tr("Download speed", "سرعت دانلود"), value = rate(it.speed))
+                    Line(store.tr("This film needs", "نیاز این فیلم"), value = rate(it.need))
+                }
                 Line(store.tr("Engine", "پخش‌کننده"), value = model.kind.label)
                 val source = model.selected
                 if (source != null) {

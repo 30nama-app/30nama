@@ -96,6 +96,17 @@ actor Provider {
         }.joined(separator: "&").utf8)
     }
 
+    /// 30nama answers a search with an apostrophe in it with a server error, and finds names by any part of them.
+    /// So it is asked for the longest part without one: "s Speech" finds The King's Speech.
+    static func searchable(_ query: String) -> String {
+        let parts = query.components(separatedBy: CharacterSet(charactersIn: "'’‘ʼ`´\"“”"))
+        guard parts.count > 1 else { return query }
+        func weight(_ part: String) -> Int { part.replacingOccurrences(of: #"^\s*(the|an?)\s+"#, with: "", options: [.regularExpression, .caseInsensitive]).count }
+        let trimmed = parts.map { $0.trimmingCharacters(in: .whitespaces) }
+        // Of two equal parts the later one says more: "Speech" rather than "King".
+        return trimmed.reversed().max { weight($0) < weight($1) }?.nilIfEmpty ?? query
+    }
+
     private static func raw(_ http: URLSession, host: String, action: String,
                             fields: [String: String], token: String, language: String) async throws -> JSONValue {
         guard hosts.contains(host), let url = URL(string: host + "/action/" + action) else { throw ProviderError.unavailable }
@@ -173,6 +184,8 @@ actor Provider {
 
     func request(_ action: String, _ fields: [String: String] = [:], ttl: TimeInterval = 0,
                  retry: Bool = true, guest: Bool = false, background: Bool = false) async throws -> JSONValue {
+        var fields = fields
+        if action == "search", let query = fields["query"] { fields["query"] = Self.searchable(query) }
         let epoch = generation
         let credential = guest ? "" : token
         let cacheKey = (guest ? "guest:" : "account:") + action + "?" + String(decoding: Self.form(fields), as: UTF8.self)
@@ -181,6 +194,8 @@ actor Provider {
         for attempt in 0...(retry ? 2 : 0) {
             try Task.checkCancellation()
             await acquire(background: background)
+            // Scrolled past while it waited: it takes no turn.
+            if Task.isCancelled { release(background: background); throw CancellationError() }
             let start = max(nextRequest, Date())
             nextRequest = start.addingTimeInterval(0.1)
             do {

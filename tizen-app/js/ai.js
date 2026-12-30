@@ -75,7 +75,9 @@
     return call('models', k, null, 12000).then(null, function (e) { if (e.kind === 'badKey') throw e; }).then(function () { N.store.set('aiKey', k); tell(); });
   };
   A.remove = function () { N.store.del('aiKey'); tell(); };
-  A.taste = function () { return N.store.get('aiTaste', true) !== false; };
+  // each profile has its own answer, shared with the phone; before that one for the whole TV counts
+  A.taste = function () { var o = A.mine().o; return o ? o.v : N.store.get('aiTaste', true) !== false; };
+  A.setTaste = function (v) { var x = A.mine(); x.o = { v: !!v, t: Date.now() }; A.keepMine(x); tell(); N.phone.nudge(); };
   A.on = function (fn) { subs.push(fn); }; A.off = function (fn) { subs = subs.filter(function (x) { return x !== fn; }); };
   A.changed = function () { tell(); }; // for sync.js
   function tell() { subs.slice().forEach(function (fn) { try { fn(); } catch (e) {} }); }
@@ -154,7 +156,7 @@
     line('Loved', posts(marks, function (m) { return op(m) === 'love'; }).concat(N.discover.favorites().filter(function (p) { return !op(b.marks[String(p.id)]); })), 50);
     line('Liked', posts(marks, function (m) { return op(m) === 'like'; }), 50);
     line('Watched and disliked', posts(marks, function (m) { return op(m) === 'nope' && saw(m); }), 30);
-    line('Not interested in', posts(marks, function (m) { return op(m) === 'nope' && !saw(m); }), 30);
+    line('Not interested in', posts(marks, function (m) { return op(m) === 'nope' && !saw(m); }).concat(posts(Object.keys(b.titles).map(function (id) { return b.titles[id]; }).filter(function (x) { return x.p; }).sort(function (x, y) { return y.t - x.t; }), function (x) { var m = b.marks[x.p.id]; return !ended[x.p.id] && !(m && m.w); })), 30);
     line('Watched to the end', posts(marks, function (m) { return m.w; }).concat(posts(seen, done)), 80);
     var other = N.wp.started().filter(function (p) { return !h[p.id]; }); // started on another device
     line('Watching now or watched in part', posts(seen, function (x) { return !done(x) && !early(x.r, x.p, x.ts); }).concat(other), 25);
@@ -170,7 +172,7 @@
   function known(past) { var w = A.words(), l = A.person(past); return w ? (l ? l + '\n' : '') + 'In their own words: ' + w : l; }
 
   /* ---------- kept for each profile on this TV: the viewer's own words, what their choices say, and what was said about titles ----------
-     {u: account, w: {s, t}, k: {t, head, sum, likes, avoids, odd}, v: {id: {t, s, why, feel, story, world, suits, sure, src}}}. sync.js shares it with a phone. */
+     {u: account, w: {s, t}, k: {t, head, sum, likes, avoids, odd}, v: {id: {t, s, why, feel, story, world, suits, sure, src}}, o: {v, t}: whether their taste may be used}. sync.js shares it with a phone. */
   var KEEP = 150;
   function txt(v, max) { return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, max) : ''; }
   function list(v, n) { return (v instanceof Array ? v : []).map(function (x) { return txt(x, 200); }).filter(Boolean).slice(0, n); }
@@ -181,7 +183,7 @@
     return v.feel || v.story ? v : null;
   };
   A.portrait = function (x, t) { var k = { t: t, head: txt(x && x.head, 120), sum: txt(x && x.sum, 1200), likes: list(x && x.likes, 5), avoids: list(x && x.avoids, 3), odd: txt(x && x.odd, 400) }; return k.sum ? k : null; };
-  A.mine = function () { var x = N.store.get('aiMine', null); return x && x.u === uid() ? { u: x.u, w: x.w || null, k: x.k || null, v: x.v || {} } : { u: uid(), w: null, k: null, v: {} }; };
+  A.mine = function () { var x = N.store.get('aiMine', null); return x && x.u === uid() ? { u: x.u, w: x.w || null, k: x.k || null, v: x.v || {}, o: x.o || null } : { u: uid(), w: null, k: null, v: {}, o: null }; };
   A.keepMine = function (x) {
     x.u = uid(); Object.keys(x.v).sort(function (a, b) { return x.v[b].t - x.v[a].t; }).slice(KEEP).forEach(function (id) { delete x.v[id]; });
     N.store.set('aiMine', x);
@@ -257,9 +259,11 @@
 
   /* ---------- a question in plain words ---------- */
   // The conversation stays, also after the app was closed, until a new one is started. So Back from a title returns to it and "something shorter" is understood.
+  A.kept = function () { var x = N.store.get('aiChat', null); return x && x.u === uid() && x.items instanceof Array ? x : null; };
+  A.keepChat = function (x) { x.u = uid(); N.store.set('aiChat', x); if (A.chat && A.chat.who === N.profiles.id && !A.chat.state) A.chat = null; }; // newer, from a phone
   A.last = function () {
     if (A.chat && A.chat.who === N.profiles.id && A.chat.u === uid()) return A.chat;
-    var x = N.store.get('aiChat', null); A.chat = x && x.u === uid() && x.items instanceof Array && x.items.length ? { q: String(x.q), who: N.profiles.id, u: x.u, state: '', error: '', items: x.items, talk: x.talk || [] } : null;
+    var x = A.kept(); A.chat = x && x.items.length ? { q: String(x.q), who: N.profiles.id, u: x.u, state: '', error: '', items: x.items, talk: x.talk || [] } : null;
     return A.chat;
   };
   A.ask = function (q) {
@@ -274,12 +278,13 @@
       c.talk = c.talk.concat({ q: q, a: list.map(function (x) { return x.t; }) }).slice(-4); c.state = 'looking'; tell();
       return look(list, 12, gone, function (p, x, i) {
         // OpenAI gets only the latest titles, so the rest is checked here. Something turned down shows only when it was asked for by itself.
-        if ((v.want === 'new' && N.taste.watched(p.id)) || (N.taste.hidden(p) && !(v.want === 'one' && i === 0))) { known++; return false; }
+        if ((v.want === 'new' && N.taste.watched(p.id)) || (N.taste.unwanted(p) && !(v.want === 'one' && i === 0))) { known++; return false; }
         if (ids[p.id]) return false; ids[p.id] = 1; c.items.push({ p: p, w: x.why }); tell(); return true;
       }).then(function (r) { if (!gone() && !c.items.length) c.error = N.t(r.lost ? 'ai_check' : known ? 'ai_seen' : 'ai_none'); });
-    }).catch(function (e) { c.error = A.say(e); }).then(function () { if (gone()) { if (A.chat === c) A.chat = null; } else { c.state = ''; if (c.items.length) N.store.set('aiChat', { u: c.u, q: c.q, talk: c.talk, items: c.items.map(function (i) { return { p: N.taste.slim(i.p), w: i.w }; }) }); tell(); } });
+    }).catch(function (e) { c.error = A.say(e); }).then(function () { if (gone()) { if (A.chat === c) A.chat = null; } else { c.state = ''; if (c.items.length) N.store.set('aiChat', { u: c.u, t: Date.now(), q: c.q, talk: c.talk, items: c.items.map(function (i) { return { p: N.taste.slim(i.p), w: i.w }; }) }); tell(); if (c.items.length) N.phone.nudge(); } });
   };
-  A.forget = function () { A.chat = null; N.store.del('aiChat'); tell(); };
+  // closed, which a phone has to know too
+  A.forget = function () { A.chat = null; N.store.set('aiChat', { u: uid(), t: Date.now(), q: '', talk: [], items: [] }); tell(); N.phone.nudge(); };
 
   /* ---------- the row on Home ---------- */
   function uid() { var u = N.isLoggedIn() && N.session && N.session.user; return String((u && (u.user_id || u.id)) || ''); }
@@ -288,7 +293,7 @@
   // what was watched or turned down since then is left out
   A.picks = function () {
     var x = A.stored(); if (!x) return null;
-    var items = x.items.filter(function (i) { return i.p && !N.taste.hidden(i.p) && !N.taste.watched(i.p.id); });
+    var items = x.items.filter(function (i) { return i.p && !N.taste.unwanted(i.p) && !N.taste.watched(i.p.id); });
     return items.length ? { t: x.t, about: x.about, items: items } : null;
   };
   A.refresh = function () {

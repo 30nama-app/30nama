@@ -158,10 +158,14 @@ struct Post: Identifiable, Codable, Hashable, Sendable {
         imdbID = link.range(of: #"tt\d{6,10}"#, options: .regularExpression).map { String(link[$0]) }
     }
 
-    var metadata: String {
-        [imdb.nilIfEmpty.map { "IMDb " + $0 }, rottenTomatoes.nilIfEmpty.map { "RT " + $0 + "%" },
-         metacritic.nilIfEmpty.map { "MC " + $0 }, year.nilIfEmpty, runtime.nilIfEmpty, age.nilIfEmpty]
-            .compactMap { $0 }.joined(separator: " · ")
+    /// Year, length and age rating. The scores are drawn by `ScoreBadges`.
+    func facts(fa: Bool) -> String {
+        var length = runtime.nilIfEmpty
+        if let minutes = Int(runtime) {
+            let (h, m) = (minutes / 60, minutes % 60)
+            length = [h > 0 ? "\(h)" + (fa ? " ساعت" : "h") : nil, m > 0 ? "\(m)" + (fa ? " دقیقه" : "m") : nil].compactMap { $0 }.joined(separator: " ").nilIfEmpty
+        }
+        return [year.nilIfEmpty, length, age.nilIfEmpty].compactMap { $0 }.joined(separator: " · ")
     }
 }
 

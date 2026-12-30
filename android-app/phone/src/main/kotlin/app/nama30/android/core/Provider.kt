@@ -93,6 +93,17 @@ class Provider {
         }
     }
 
+    /**
+     * 30nama answers a search with an apostrophe in it with a server error, and finds names by any part of them.
+     * So it is asked for the longest part without one: "s Speech" finds The King's Speech.
+     */
+    private fun searchable(query: String): String {
+        val parts = query.split(*"'’‘ʼ`´\"“”".toCharArray()).map { it.trim() }
+        if (parts.size < 2) return query
+        // Of two equal parts the later one says more: "Speech" rather than "King".
+        return parts.reversed().maxBy { it.replace(Regex("^(the|an?)\\s+", RegexOption.IGNORE_CASE), "").length }.ifEmpty { query }
+    }
+
     private fun form(fields: Map<String, String>): String {
         fun encode(text: String) = URLEncoder.encode(text, "UTF-8").replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
         return fields.toSortedMap().entries.joinToString("&") { encode(it.key) + "=" + encode(it.value) }
@@ -154,6 +165,7 @@ class Provider {
 
     suspend fun request(action: String, fields: Map<String, String> = emptyMap(), ttl: Int = 0, retry: Boolean = true,
                         guest: Boolean = false, background: Boolean = false): J = withContext(Dispatchers.Main.immediate) {
+        val fields = if (action == "search") fields.mapValues { if (it.key == "query") searchable(it.value) else it.value } else fields
         val epoch = generation
         val credential = if (guest) "" else token
         val language = language
@@ -166,6 +178,7 @@ class Provider {
             acquire(background)
             var problem: Exception
             try {
+                coroutineContext.ensureActive() // scrolled past while it waited: it takes no turn
                 val start = max(nextRequest, System.currentTimeMillis())
                 nextRequest = start + 100
                 delay(max(0, start - System.currentTimeMillis()))

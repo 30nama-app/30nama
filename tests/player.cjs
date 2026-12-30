@@ -75,6 +75,13 @@ const files = http.createServer((req, res) => {
       }); assert.deepStrictEqual(r, want, 'start with ' + v);
     }
     await start('max');
+    // Closed during the credits of the last episode: the series is watched. Earlier in it, or in another episode, it is not.
+    for (const [index, second, want] of [[1, 850, false], [0, 930, false], [1, 930, true]]) assert.strictEqual(await tv.evaluate(async ([index, second]) => {
+      N.player.close(); window.rule.length = 1000; const was = N.isLoggedIn, gone = N.wp.dismiss; let left = 0; N.wp.dismiss = () => { left++; return Promise.resolve(); };
+      const ep = n => ({ file: { m3u8: [{ label: '1080p', default: 'https://files.example/e.mkv', direct: true, h: 1080, a: 'ok', p: { h: 1080 } }] }, info: { file_id: 20 + n, season: 1, episode: n + 1 } });
+      N.player.start({ id: 7, title: { english: 'Series' }, options: { is_series: true }, image: {} }, [ep(0), ep(1)], index); while (!N.player.openedAt) await new Promise(r => setTimeout(r, 30));
+      N.player.be.time = () => second; N.player.reportNow = () => {}; N.isLoggedIn = () => true; N.player.close(); const seen = N.taste.watched(7); N.isLoggedIn = was; N.wp.dismiss = gone; return seen && left === 1;
+    }, [index, second]), want, 'episode ' + (index + 1) + ' at ' + second);
     assert.deepStrictEqual(errors, []); console.log('player: pass');
   } finally { await Promise.race([browser.close(), new Promise(r => setTimeout(r, 5000))]); }
   process.exit(0);

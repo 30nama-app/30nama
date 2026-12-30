@@ -540,11 +540,17 @@
     if (!quiet) N.toast(N.t('speedNA'), 3000);
     return false;
   };
+  // left during the credits of the last episode: the series is done, and leaves Continue watching
+  function creditsLeft() {
+    var p = P.post, d = P.be && !P.loading ? P.be.duration() : 0;
+    if (!p || !p.id || !N.isLoggedIn() || !(p.options && p.options.is_series) || P.index !== P.items.length - 1 || !(d > 0) || P.be.time() / d < 0.9 || N.taste.watched(p.id)) return;
+    N.taste.setWatched(p, true); N.wp.dismiss(p.id).catch(function () {});
+  }
   P.close = function () {
     if (!P.open) return;
     P.vTok = null;
     // a throw here would leave P.open set and every later Back stuck on a dead player
-    try { P.reportNow(); } catch (e) {}
+    try { P.reportNow(); creditsLeft(); } catch (e) {}
     clearInterval(P.hbTimer); clearInterval(P.tickTimer); clearTimeout(P.osdTimer); clearTimeout(P.seekTimer); clearTimeout(P.loadT); clearTimeout(P.reportT);
     try { if (P.be) P.be.stop(); } catch (e) {}
     P.be = null; P.loading = false;

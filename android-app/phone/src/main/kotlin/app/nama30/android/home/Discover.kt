@@ -21,6 +21,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonArray
@@ -60,7 +61,10 @@ object Discover {
     @Serializable private class Cache(
         var week: Int = 0, var slot: Int = 0, var lists: Map<String, Entry> = emptyMap(), var found: Map<String, Match> = emptyMap(),
         /** The carousel's titles by slide for these two hours, and the ones before, which are not repeated. */
-        var heroes: Map<String, String> = emptyMap(), var lastHeroes: List<String> = emptyList())
+        var heroes: Map<String, String> = emptyMap(), var lastHeroes: List<String> = emptyList(),
+        /** Raised when titles are looked up in a better way: what was not found before is then asked for again. */
+        var looked: Int = 0)
+    private const val LOOKUP = 2
     private class Allowed(val genres: Set<String>, val languages: Set<String>, val channels: Set<String>)
     class Listed(val title: String, val year: Int, val series: Boolean, val imdb: String)
     private class Chart(val date: Long, val series: List<Listed>, val movies: List<Listed>)
@@ -101,7 +105,7 @@ object Discover {
         if (cache.week != Week.current) {
             cache.week = Week.current
             cache.lists = cache.lists.filter { (key, entry) ->
-                key.startsWith("month:$month:") || key.startsWith("favorites:") ||
+                key.startsWith("month:$month:") || key.startsWith("favorites:") || key.startsWith("watchlist:") ||
                     key.startsWith("service:") && now() - entry.date < 21 * DAY // stays up until its next list is ready
             }
             cache.found = cache.found.filter { now() - it.value.date < (if (it.value.post == null) 7 else 60) * DAY }
@@ -119,6 +123,7 @@ object Discover {
         task = null
         language = store.language
         cache = Files.read(file, Cache.serializer()) ?: Cache()
+        if (cache.looked != LOOKUP) { cache.found = cache.found.filterValues { it.post != null }; cache.looked = LOOKUP }
     }
 
     // Loading
@@ -128,7 +133,13 @@ object Discover {
     /** In January and February "this year" still includes last year's titles. */
     private val season get() = year - if (GregorianCalendar().get(Calendar.MONTH) < 2) 1 else 0
     private fun fresh(key: String, age: Long) = cache.lists[key]?.let { now() - it.date < age } == true
-    private fun save() = Files.write(file, Cache.serializer(), Cache(cache.week, cache.slot, cache.lists, cache.found, cache.heroes, cache.lastHeroes))
+    private fun save() = Files.write(file, Cache.serializer(), Cache(cache.week, cache.slot, cache.lists, cache.found, cache.heroes, cache.lastHeroes, cache.looked))
+    private var saving: Job? = null
+    /** Once for many titles that come in one by one. */
+    private fun saveSoon() {
+        if (saving?.isActive == true) return
+        saving = scope.launch { delay(2000); save() }
+    }
 
     /** Runs one list. Two failures in a row end this round; the rest is tried the next time Home opens. */
     private suspend fun step(key: String, store: AppStore, age: Long = 8 * DAY, work: suspend () -> List<Post>) {
@@ -153,8 +164,8 @@ object Discover {
         failures = 0
         val week = Week.current
         if (!store.onDeviceOnly) store.session?.scope?.let { account ->
-            step("favorites:$account", store, DAY) {
-                store.request("user_list", mapOf("action" to "list", "group" to "favorite", "orderby" to "add_list", "order" to "DESC", "page" to "1"), background = true).posts
+            for ((key, group) in listOf("favorites" to "favorite", "watchlist" to "watchlist")) step("$key:$account", store, DAY) {
+                store.request("user_list", mapOf("action" to "list", "group" to group, "orderby" to "add_list", "order" to "DESC", "page" to "1"), background = true).posts
             }
         }
         for ((kind, from) in listOf("movie" to season, "series" to 0)) {
@@ -209,21 +220,42 @@ object Discover {
         }
     }
     /** One title by name, checked against its IMDb number when both sides have one. */
-    private suspend fun find(title: String, year: Int, series: Boolean, imdb: String = "", now: Boolean = false, store: AppStore): Post? {
+    private suspend fun find(title: String, year: Int, series: Boolean, imdb: String = "", now: Boolean = false, again: Boolean = false, store: AppStore): Post? {
         val key = key(title, year, series)
-        cache.found[key]?.let { if (it.post != null || now() - it.date < 2 * DAY) return it.post }
-        val posts = store.request("search", mapOf("query" to title, "streamonly" to "false", "page" to "1"), background = !now).posts
+        if (!again) cache.found[key]?.let { if (it.post != null || now() - it.date < 2 * DAY) return it.post }
         val wanted = Titles.plain(title)
-        val match = posts.filter { post ->
+        fun best(posts: List<Post>, exact: Boolean = false) = posts.filter { post ->
             if (post.isSeries != series || post.comingSoon || post.poster == null) return@filter false
             if (imdb.isNotEmpty() && post.imdbID != null) return@filter post.imdbID == imdb
             val known = post.yearNumber
             if (year != 0 && known != 0 && abs(known - year) > 1) return@filter false
             val name = Titles.plain(post.bareTitle)
-            name == wanted || Titles.plain(post.title.english) == wanted || Titles.overlap(name, wanted) >= 0.8
+            name == wanted || Titles.plain(post.title.english) == wanted || !exact && Titles.overlap(name, wanted) >= 0.8
         }.maxWithOrNull(compareBy<Post> { Titles.plain(it.bareTitle) == wanted }.thenBy { it.likes })
+        suspend fun ask(query: String) = store.request("search", mapOf("query" to query, "streamonly" to "false", "page" to "1"), background = !now).posts
+        val first = ask(title)
+        var match = best(first)
+        for (query in otherNames(title, year, many = first.size >= 20)) { if (match != null) break; match = best(ask(query), exact = true) }
         cache.found += key to Match(now(), match)
         return match
+    }
+    /**
+     * What to ask 30nama when a title is not among the first results. Its names end with the year ("Frankenstein 2025"), which helps
+     * when many share the name. It may also write one differently: "500 Days of Summer", "The Godfather: Part II", "Ford v. Ferrari".
+     */
+    private fun otherNames(title: String, year: Int, many: Boolean): List<String> {
+        val parts = title.split('(', ')', ':').map { it.trim() }
+        val words = Titles.plain(title).split(" ").filter { it.isNotEmpty() }
+        val names = mutableListOf<String>()
+        if (many && year > 0) names += "$title $year"
+        if (parts.size > 1) names += parts.filter { it.length > 3 }
+        if (words.size > 1) words.maxByOrNull { it.length }?.takeIf { it.length > 5 }?.let { names += it }
+        // Other signs in the name: "WALL·E 2008" for WALL-E has "E 2008" in it, and "Thunderbolts" has no star.
+        if (words.isNotEmpty() && words.joinToString(" ") != title.lowercase()) {
+            if (year > 0) names += "${words.last()} $year"
+            if (words.size == 1) names += words.last()
+        }
+        return names
     }
     private fun key(title: String, year: Int, series: Boolean) = "$title|$year|$series"
     private fun buzz(post: Post) = post.quality + 0.75 * log10(1.0 + post.likes)
@@ -294,13 +326,22 @@ object Discover {
         }
     }
     /** By the listed name, then by the English name (JustWatch lists some anime under the Japanese one). */
-    private suspend fun match(item: Listed, now: Boolean, store: AppStore): Post? {
+    private suspend fun match(item: Listed, now: Boolean, store: AppStore, again: Boolean = false): Post? {
         pooled(item)?.let { return it }
-        find(item.title, item.year, item.series, item.imdb, now, store)?.let { return it }
+        find(item.title, item.year, item.series, item.imdb, now, again, store)?.let { return it }
         if (item.imdb.isEmpty()) return null
-        val name = attempt { Http.json("https://v3-cinemeta.strem.io/meta/${if (item.series) "series" else "movie"}/${item.imdb}.json", 10) }?.get("meta")?.get("name")?.text.orEmpty()
-        if (name.isEmpty() || Titles.plain(name) == Titles.plain(item.title)) return null
-        return find(name, item.year, item.series, item.imdb, now, store)
+        val key = key(item.title, item.year, item.series)
+        try {
+            val name = attempt { Http.json("https://v3-cinemeta.strem.io/meta/${if (item.series) "series" else "movie"}/${item.imdb}.json", 10) }?.get("meta")?.get("name")?.text.orEmpty()
+            if (name.isEmpty() || Titles.plain(name) == Titles.plain(item.title)) return null
+            val post = find(name, item.year, item.series, item.imdb, now, again, store)
+            if (post != null) cache.found += key to Match(now(), post)
+            return post
+        } catch (error: Exception) {
+            // Stopped halfway: it is not known yet that 30nama lacks the title.
+            cache.found -= key
+            throw error
+        }
     }
     private suspend fun match(items: List<Listed>, limit: Int, store: AppStore): List<Post> {
         val posts = mutableListOf<Post>()
@@ -375,16 +416,38 @@ object Discover {
         }
         return emptyList()
     }
-    /** One page of award winners or nominees. */
+    /** What is known about an award title: its post, or none when 30nama does not have it. `old`: worth asking for again. */
+    class Known(val post: Post?, val old: Boolean = false)
+    fun known(item: News.Nominee, store: AppStore): Known? {
+        prepare(store)
+        return cache.found[key(item.title, item.year, item.series)]?.let { Known(it.post, now() - it.date > (if (it.post == null) 2 else 30) * DAY) }
+    }
+    /** Asks 30nama for one award title. The answer is kept on the device. */
+    suspend fun look(item: News.Nominee, again: Boolean, store: AppStore): Post? {
+        prepare(store)
+        return match(listed(item), !again, store, again).also { saveSoon() }
+    }
+    /** One page of winners or nominees by genre or score, which only 30nama knows. */
     suspend fun page(query: AwardQuery, number: Int, store: AppStore): Found {
         prepare(store)
         val size = 6
-        val all = News.titles(query)
-        val found = coroutineScope { all.drop(number * size).take(size).map { item -> async { match(listed(item), true, store)?.let { it to item } } }.awaitAll().filterNotNull() }
+        val all = News.rows(query)
+        val items = all.drop(number * size).take(size)
+        var failure: Exception? = null
+        var answers = 0
+        val found = coroutineScope {
+            items.map { row ->
+                async {
+                    try { match(listed(row.item), true, store).also { answers++ }?.let { it to row.people } }
+                    catch (error: CancellationException) { throw error } catch (error: Exception) { failure = error; null }
+                }
+            }.awaitAll().filterNotNull()
+        }
+        // One title that 30nama fails on must not hold back the rest.
+        if (answers == 0) failure?.let { throw it }
         save()
-        // Who was honored and when, by title: a series often stands for several people.
-        val people = found.filter { it.second.person.isNotEmpty() }.groupBy({ it.first.id }) { "${it.second.person} · ${it.second.honored}" }
-        return Found(found.map { it.first }.filter(query::matches), all.size > (number + 1) * size, people)
+        val shown = found.filter { query.matches(it.first) }
+        return Found(shown.map { it.first }, all.size > (number + 1) * size, shown.filter { it.second.isNotEmpty() }.groupBy({ it.first.id }) { it.second }.mapValues { it.value.flatten() })
     }
 
     // Awards
@@ -429,8 +492,20 @@ object Discover {
 
     // Taste
 
-    /** The account's favorites on 30nama count too. Another profile's are in its taste. */
-    private fun profile(store: AppStore) = TasteProfile(store, if (store.onDeviceOnly) emptyList() else cache.lists["favorites:${store.session?.scope.orEmpty()}"]?.posts.orEmpty())
+    private fun listed(name: String, store: AppStore) = if (store.onDeviceOnly) emptyList() else cache.lists["$name:${store.session?.scope.orEmpty()}"]?.posts.orEmpty()
+    /** The account's favorites on 30nama. Another profile's are in its taste. */
+    fun favorites(store: AppStore) = listed("favorites", store)
+    /** The account's watchlist on 30nama, also what was saved on its site or before this app. */
+    fun saved(store: AppStore) = listed("watchlist", store)
+    /** Not loved or saved any more, so the list from this morning must not say so. */
+    fun forget(id: String, list: String, store: AppStore) {
+        val key = "$list:${store.session?.scope.orEmpty()}"
+        val entry = cache.lists[key]
+        if (store.onDeviceOnly || entry == null || entry.posts.none { it.id == id }) return
+        cache.lists += key to Entry(entry.date, entry.posts.filter { it.id != id })
+        save()
+    }
+    private fun profile(store: AppStore) = TasteProfile(store, favorites(store))
     private fun pickQueries(store: AppStore, profile: TasteProfile = profile(store)): List<Pair<String, TitleQuery>> {
         if (!profile.ready) return emptyList()
         val kinds = listOf("movie", "series") + if ((profile.kinds["anime"] ?: 0.0) > 0.15) listOf("anime") else emptyList()
@@ -475,7 +550,7 @@ object Discover {
         if (posts.size < 6) posts += attempt { sameGenres(post, store) }.orEmpty()
         save()
         val taste = profile(store)
-        return posts.distinctBy { it.id }.filter { it.id != post.id && store.hidden(it) == null && !store.isWatched(it.id) }
+        return posts.distinctBy { it.id }.filter { it.id != post.id && !store.unwanted(it) && !store.isWatched(it.id) }
             .mapIndexed { index, it -> it to taste.fit(it.genreSlugs) + 0.1 * (it.quality - 7) - 0.06 * index }.sortedByDescending { it.second }.take(14).map { it.first }
     }
     /** Titles by the same genres, for when JustWatch knows too few. */
@@ -510,7 +585,7 @@ object Discover {
     private fun ranked(profile: TasteProfile, store: AppStore): List<Post> {
         if (!profile.ready) return emptyList()
         val queried = pickQueries(store, profile).flatMap { shown(it.first, store) }
-        val others = cache.lists.keys.filter { !it.startsWith("favorites:") && !it.startsWith("pick:") }.sorted().flatMap { shown(it, store) } + home["suggested"].posts
+        val others = cache.lists.keys.filter { !it.startsWith("favorites:") && !it.startsWith("watchlist:") && !it.startsWith("pick:") }.sorted().flatMap { shown(it, store) } + home["suggested"].posts
         val week = Week.current
         val near = anchors(store, profile).flatMap { shown("because:${it.post.id}", store) }.map { it.id }.toSet() // close to what you just liked
         // Keep a mix: no more than two thirds from one kind.

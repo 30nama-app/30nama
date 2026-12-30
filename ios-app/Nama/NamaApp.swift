@@ -205,6 +205,16 @@ private struct Outside: ViewModifier {
                         .padding(.horizontal, 18).frame(minHeight: 44).background(.regularMaterial, in: Capsule()).padding(.horizontal, 20).padding(.bottom, 90)
                 }
             }
+            .overlay(alignment: .top) {
+                if let said = tv.said {
+                    HStack(spacing: 10) {
+                        if tv.pressed { ProgressView() } else { Image(systemName: "tv") }
+                        Text(said).font(.subheadline.weight(.medium)).multilineTextAlignment(.leading)
+                    }.padding(.horizontal, 18).padding(.vertical, 10).frame(minHeight: 44).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 22)).padding(.horizontal, 20).padding(.top, 54)
+                        .transition(.move(edge: .top).combined(with: .opacity)).allowsHitTesting(false)
+                }
+            }
+            .animation(.easeOut(duration: 0.25), value: tv.said)
             .onOpenURL { links.open($0) }
             .alert(store.tr("Connect This TV?", "این تلویزیون وصل شود؟"), isPresented: Binding(get: { tv.offered != nil }, set: { if !$0 { tv.offered = nil } }), presenting: tv.offered) { address in
                 Button(store.tr("Connect", "وصل کردن")) { tv.connect(address); tv.remote = true }
@@ -216,10 +226,16 @@ private struct Outside: ViewModifier {
     }
 }
 
+/// The logo. A tap syncs with the TV.
 struct BrandMark: View {
+    @EnvironmentObject private var store: AppStore
+    @ObservedObject private var tv = TVLink.shared
     var body: some View {
-        Image("Brand").resizable().scaledToFit().frame(width: 44, height: 44)
-            .accessibilityLabel("30nama")
+        Button { tv.syncNow() } label: {
+            Image("Brand").resizable().scaledToFit().frame(width: 44, height: 44).scaleEffect(tv.pressed ? 0.84 : 1).contentShape(Rectangle())
+                .animation(tv.pressed ? .easeInOut(duration: 0.45).repeatForever() : .easeOut(duration: 0.2), value: tv.pressed)
+        }.buttonStyle(.plain).sensoryFeedback(.impact, trigger: tv.pressed) { _, now in now }
+            .accessibilityLabel("30nama").accessibilityHint(store.tr("Syncs with the TV", "با تلویزیون همگام می‌کند"))
     }
 }
 

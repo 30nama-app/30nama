@@ -105,13 +105,14 @@
       c.appendChild(el('div', 'shade')); c.appendChild(c._mq); c.appendChild(el('div', 'tc tab', o.count !== undefined ? String(o.count) : ''));
     } else if (kind !== 'land') {
       ui.badge(holder, po);
+      if (post.absent) { c.classList.add('hid'); var an = el('div', 'hid-n'); an.appendChild(ui.icon('film')); an.appendChild(el('span', '', N.t('absent'))); holder.appendChild(an); return c; } // an award title 30nama does not have
       var why = o.own ? '' : N.taste.hidden(post); // found by searching or browsing: dimmed, and still opens
       if (why) { c.classList.add('hid'); var hn = el('div', 'hid-n'); hn.appendChild(ui.icon('hide')); hn.appendChild(el('span', '', why === 'title' ? N.t('hidTitle') : N.t('hidGenre').replace('%', why))); holder.appendChild(hn); }
       if (ui.seen && ui.seen[post.id]) { var sn = el('div', 'seen'); sn.appendChild(ui.icon('eye')); holder.appendChild(sn); }
     }
     return c;
   };
-  // One question about a title: not for me, like or love. The current answer again takes it back. `done()` runs after a choice.
+  // One question about a title: dislike, like or love. The current answer again takes it back. Hiding it is another matter. `done()` runs after a choice.
   ui.OPINIONS = [['nope', 'down'], ['like', 'up'], ['love', 'heart']];
   ui.rateMenu = function (post, done) {
     var T = N.taste, now = T.opinion(post.id), at = 1;
@@ -122,7 +123,9 @@
         N.toast(N.t(on ? 'clearedT' : { nope: 'nopeT', like: 'likedT', love: 'lovedT' }[o[0]])); done();
       }, o[1], 'rt' + (on ? ' on' : '')];
     });
-    if ((post.genre || []).some(function (g) { return g && g.slug; })) items.push([N.t('hideOne'), function () { genreMenu(post, done); }, 'hide']);
+    var gone = T.titleHidden(post.id);
+    items.push([N.t(gone ? 'showTitle' : 'hideTitle'), function () { T.hideTitle(post, !gone); N.toast(N.t(gone ? 'shownT' : 'hiddenT').replace('%', N.title(post))); done(); }, gone ? 'eye' : 'hide']);
+    if ((post.genre || []).some(function (g) { return g && g.slug; })) items.push([N.t('hideOne'), function () { genreMenu(post, done); }, 'list']);
     N.choose({ cls: 'rate', title: N.title(post), body: N.t('rateBody'), items: items, focus: at });
   };
   function genreMenu(post, done) {

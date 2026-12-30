@@ -4,7 +4,7 @@ Plain JavaScript, CSS and HTML, with no build step. To install it, see the [TV g
 
 The files are explained in [ARCHITECTURE.md](../ARCHITECTURE.md#tv-app).
 
-The [Android TV app](../ARCHITECTURE.md#android-apps) shows these same screens, so a change here reaches both.
+The [Android TV app](../ARCHITECTURE.md#android-apps) and the [LG app](../lg-app/) show these same screens, so a change here reaches all three.
 
 Preview on a computer at <http://127.0.0.1:8080>:
 

@@ -39,6 +39,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -49,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,9 +75,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nama30.android.R
 import app.nama30.android.core.AppStore
+import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
+import app.nama30.android.tv.PlayOnTVRow
 import coil3.compose.AsyncImage
 import coil3.compose.AsyncImagePainter
+import java.util.Locale
 import kotlinx.coroutines.delay
 
 val LocalStore = staticCompositionLocalOf<AppStore> { error("No account store") }
@@ -123,9 +128,9 @@ fun Empty(text: String, @DrawableRes icon: Int = R.drawable.ic_movie) {
     }
 }
 @Composable
-fun Confirm(title: String, action: String, onDismiss: () -> Unit, onConfirm: () -> Unit) {
+fun Confirm(title: String, action: String, onDismiss: () -> Unit, text: String? = null, onConfirm: () -> Unit) {
     val store = LocalStore.current
-    AlertDialog(onDismiss, containerColor = Theme.card, title = { Text(title, fontSize = 20.sp) },
+    AlertDialog(onDismiss, containerColor = Theme.card, title = { Text(title, fontSize = 20.sp) }, text = text?.let { { Text(it, color = Theme.quiet) } },
         confirmButton = { TextButton({ onDismiss(); onConfirm() }) { Text(action, color = Theme.red) } },
         dismissButton = { TextButton(onDismiss) { Text(store.tr("Cancel", "انصراف"), color = Color.White) } })
 }
@@ -143,20 +148,25 @@ fun Artwork(url: String?, title: String, modifier: Modifier = Modifier, dim: Boo
     }
 }
 
-/** Likes, "Don't Show" and "Watched": the long-press menu of a poster, and the menu on the title page. */
+/** A row of a long-press menu, or of the menu on the title page. */
 @Composable
-fun MenuRow(text: String, @DrawableRes icon: Int, color: Color = Color.White, onClick: () -> Unit) =
-    DropdownMenuItem({ Text(text, color = color) }, onClick, leadingIcon = { Glyph(icon, size = 20.dp, tint = color) })
+fun MenuRow(text: String, @DrawableRes icon: Int, color: Color = Color.White, on: Boolean = false, onClick: () -> Unit) =
+    DropdownMenuItem({ Text(text, color = color) }, onClick, leadingIcon = { Glyph(icon, size = 20.dp, tint = color) },
+        trailingIcon = if (on) ({ Glyph(R.drawable.ic_check, size = 20.dp, tint = Theme.red) }) else null)
 
+val Opinion.icon @DrawableRes get() = when (this) { Opinion.DISLIKE -> R.drawable.ic_thumb_down; Opinion.LIKE -> R.drawable.ic_thumb_up; Opinion.LOVE -> R.drawable.ic_favorite }
+val Opinion.filled @DrawableRes get() = when (this) { Opinion.DISLIKE -> R.drawable.ic_thumb_down_fill; Opinion.LIKE -> R.drawable.ic_thumb_up_fill; Opinion.LOVE -> R.drawable.ic_favorite_fill }
+
+/** Hides one title for good, or brings it back. Apart from the rating: a disliked title is still shown. Then the same for a genre. */
 @Composable
 fun HideRows(post: Post, close: () -> Unit) {
     val store = LocalStore.current
-    val hidden = (store.taste.marks[post.id]?.rating ?: 0) < 0
-    MenuRow(if (hidden) store.tr("Show This Title Again", "این عنوان را دوباره نشان بده") else store.tr("Don't Show This Title", "این عنوان را نشان نده"),
-        if (hidden) R.drawable.ic_undo else R.drawable.ic_block) { store.rate(post, if (hidden) 0 else -1); close() }
+    val hidden = store.titleHidden(post.id)
+    MenuRow(if (hidden) store.tr("Show Again", "نمایش دوباره") else store.tr("Hide This Title", "پنهان کردن این عنوان"),
+        if (hidden) R.drawable.ic_undo else R.drawable.ic_visibility_off) { store.hideTitle(post, !hidden); close() }
     if (post.genreSlugs.isEmpty()) return
     var open by remember { mutableStateOf(false) }
-    if (!open) MenuRow(store.tr("Don't Show a Genre", "یک ژانر را نشان نده"), R.drawable.ic_grid_view) { open = true }
+    if (!open) MenuRow(store.tr("Hide a Genre", "پنهان کردن یک ژانر"), R.drawable.ic_block) { open = true }
     else post.genreSlugs.forEachIndexed { index, slug ->
         val name = if (post.genres.size == post.genreSlugs.size) post.genres[index] else slug
         val off = store.genreHidden(slug)
@@ -202,9 +212,10 @@ fun PosterCard(post: Post, modifier: Modifier = Modifier, progress: Double? = nu
                 }
             }
             DropdownMenu(menu, { menu = false }, containerColor = Theme.card) {
-                val liked = (store.taste.marks[post.id]?.rating ?: 0) > 0
-                MenuRow(if (liked) store.tr("Remove Like", "حذف پسند") else store.tr("I Like This", "دوستش دارم"), if (liked) R.drawable.ic_undo else R.drawable.ic_thumb_up) {
-                    menu = false; store.rate(post, if (liked) 0 else 1)
+                PlayOnTVRow(post) { menu = false }
+                for (value in listOf(Opinion.LOVE, Opinion.LIKE, Opinion.DISLIKE)) {
+                    val on = store.opinion(post.id) == value
+                    MenuRow(value.name(store), value.icon, on = on) { menu = false; store.rate(post, if (on) null else value) }
                 }
                 HideRows(post) { menu = false }
                 MenuRow(if (watched) store.tr("Mark as Not Watched", "دیده نشده") else store.tr("Mark as Watched", "دیده شده"),
@@ -250,6 +261,17 @@ fun PosterGrid(posts: List<Post>, state: LazyGridState, own: Boolean = false, no
         wide { Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, content = footer) }
     }
 }
+/**
+ * The end of a long list: the next titles load by themselves shortly before it comes into view.
+ * It stays in place while they load, and goes on when they did not fill the screen.
+ */
+@Composable
+fun MoreLoader(grid: LazyGridState, loading: Boolean, load: () -> Unit) {
+    // About two rows of posters before the end.
+    val near by remember(grid) { derivedStateOf { grid.layoutInfo.let { it.totalItemsCount - (it.visibleItemsInfo.lastOrNull()?.index ?: 0) <= 8 } } }
+    LaunchedEffect(near, loading) { if (near && !loading) load() }
+    Loading()
+}
 fun LazyGridScope.wide(content: @Composable () -> Unit) = item(span = { GridItemSpan(maxLineSpan) }) { content() }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -264,6 +286,33 @@ fun <T> Segments(choices: List<Pair<T, String>>, selected: T, modifier: Modifier
             }
         }
     }
+}
+
+/** A round-ended button: red for the main thing to do. */
+@Composable
+fun Pill(text: String, @DrawableRes icon: Int? = null, modifier: Modifier = Modifier, red: Boolean = false, busy: Boolean = false, enabled: Boolean = true, small: Boolean = false, tint: Color = Color.White, onClick: () -> Unit) =
+    Row(modifier.alpha(if (enabled) 1f else 0.5f).clip(CircleShape).background(if (red) Theme.red else Color.White.copy(alpha = 0.12f)).clickable(enabled && !busy, role = Role.Button, onClick = onClick)
+        .heightIn(min = if (small) 34.dp else 44.dp).padding(horizontal = if (small) 14.dp else 18.dp), Arrangement.spacedBy(if (small) 6.dp else 8.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+        if (busy) Busy(size = 18.dp) else if (icon != null) Glyph(icon, size = 18.dp, tint = tint)
+        Text(text, fontSize = if (small) 13.sp else 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+/** Something to know, not something to do. */
+@Composable
+fun Note(text: String, @DrawableRes icon: Int = R.drawable.ic_error, modifier: Modifier = Modifier) = Row(modifier, Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+    Glyph(icon, size = 18.dp, tint = Theme.quiet)
+    Text(text, color = Theme.quiet, fontSize = 14.sp, lineHeight = 19.sp)
+}
+@Composable
+fun Waiting(text: String) = Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) { Busy(size = 20.dp); Text(text, color = Theme.quiet, fontSize = 15.sp) }
+@Composable
+fun Card(modifier: Modifier = Modifier, space: Dp = 14.dp, content: @Composable ColumnScope.() -> Unit) =
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Theme.card).padding(16.dp), Arrangement.spacedBy(space), content = content)
+@Composable
+fun fieldColors(background: Color = Theme.card) = OutlinedTextFieldDefaults.colors(focusedContainerColor = background, unfocusedContainerColor = background, focusedBorderColor = Theme.red, unfocusedBorderColor = Color.Transparent)
+
+fun clock(seconds: Double): String {
+    val s = if (seconds.isFinite()) seconds.toInt().coerceAtLeast(0) else 0
+    return if (s >= 3600) String.format(Locale.US, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60) else String.format(Locale.US, "%d:%02d", s / 60, s % 60)
 }
 
 // Rows of a settings-like page
