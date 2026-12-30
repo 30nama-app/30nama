@@ -10,6 +10,7 @@ cp -R "$ROOT/tizen-app/css" "$ROOT/tizen-app/fonts" "$ROOT/tizen-app/js" "$ROOT/
 cp -R "$ROOT/lg-app/host" "$ROOT/lg-app/appinfo.json" "$ROOT/lg-app/icon-80.png" "$ROOT/lg-app/icon-130.png" "$APP/"
 cp "$ROOT/lg-app/service/"* "$SERVICE/"
 cp "$ROOT/tizen-app/service/service.js" "$SERVICE/trailer.js"
+cp "$ROOT/tizen-app/service/phone.js" "$SERVICE/phone.js"
 rm -f "$APP/js/tmdb-token.js" "$APP/js/dev-session.js" "$APP/js/"*.example.js
 find "$STAGE" -name '.DS_Store' -delete
 

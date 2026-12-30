@@ -31,7 +31,10 @@
   };
   W.clear = function () { N.store.del(KEY); N.store.del('history'); };
   W.get = function (postId) { return all()[postId] || null; };
-  W.forget = function (postId) { var m = all(); if (m[postId]) { delete m[postId]; N.store.set(KEY, m); } };
+  W.forget = function (postId) {
+    var m = all(), h = N.store.get('history', {}); if (m[postId]) { delete m[postId]; N.store.set(KEY, m); }
+    if (h[postId] && !N.taste.watched(postId)) { delete h[postId]; N.store.set('history', h); }
+  };
   // index in items of a saved/backend position: by file_id, else by season + episode
   function indexOf(items, r) {
     var i, info;
@@ -41,7 +44,10 @@
   }
   // backend: continue_watching (or null); items sorted in episode order. Returns {file_id, time, duration, idx} or null.
   // After a finished episode it is the start of the next one. A finished film or last episode has nothing to resume.
-  W.pick = function (postId, backend, items, post) {
+  // at: {s, e, t} as asked by a phone; it wins over both, and without t only the episode is chosen.
+  W.pick = function (postId, backend, items, post, at) {
+    var j = at ? at.e === undefined || at.e === '' ? 0 : indexOf(items, { season: at.s, episode: at.e }) : -1;
+    if (j >= 0 && at.t !== undefined) return { file_id: (items[j].info || {}).file_id, time: Math.max(0, at.t), duration: 0, idx: j };
     var c = [backend, W.get(postId)], best = null;
     c.forEach(function (r) {
       if (!r) return;

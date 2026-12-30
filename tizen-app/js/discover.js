@@ -53,23 +53,34 @@
   function allBooks() { return allMem || (allMem = N.store.get('taste', {}) || {}); }
   function book() {
     var all = allBooks(), b = all[uid()] || (N.isLoggedIn() ? all.guest : null) || {}; // titles picked as a guest move along with the first sign-in
-    return { marks: Object.assign({}, b.marks), asked: !!b.asked, hide: Object.assign({}, b.hide), imp: !!(all[uid()] && all[uid()].imp) };
+    return { marks: Object.assign({}, b.marks), asked: !!b.asked, hide: Object.assign({}, b.hide), off: Object.assign({}, b.off), imp: !!(all[uid()] && all[uid()].imp) };
   }
   function putBook(b) {
     var all = allBooks(), ks = Object.keys(b.marks);
     if (ks.length > MARKMAX) { ks.sort(function (x, y) { return b.marks[x].t - b.marks[y].t; }); ks.slice(0, ks.length - MARKMAX).forEach(function (k) { delete b.marks[k]; }); }
+    ks = Object.keys(b.off); if (ks.length > MARKMAX) { ks.sort(function (x, y) { return b.off[x] - b.off[y]; }); ks.slice(0, ks.length - MARKMAX).forEach(function (k) { delete b.off[k]; }); }
     all[uid()] = b; hid = null; N.store.set('taste', all); changed();
   }
   // A new like, favorite, watched mark or hidden title counts at once: new lists are fetched, and Home's picks are chosen again.
-  var changeT = null;
+  var changeT = null, quiet = false;
   function changed() {
+    if (!quiet && N.phone) N.phone.nudge();
     if (cache) delete cache.heroes.picks;
     clearTimeout(changeT); changeT = setTimeout(function () { if (started) { notify(); D.start(); } }, 1200);
   }
+  T.touch = changed; // something else that the suggestions look at
+  // When each part of a mark was said: to = the opinion (r and f), tw = watched, tl = on the watchlist. A sync keeps the newest of each part,
+  // so a like on the TV does not undo a watched mark from the phone. Marks from before this have only t, which counts for what they do say.
+  T.times = function (m) {
+    function at(own, said) { return own !== undefined && own !== null ? Number(own) || 0 : said ? Number(m.t) || 0 : 0; }
+    return { to: at(m.to, m.r || m.f), tw: at(m.tw, m.w), tl: at(m.tl, m.l) };
+  };
   function mark(post, fn) {
-    var b = book(), id = String(post.id), m = b.marks[id] || {};
-    m.p = slim(post); m.t = Date.now(); fn(m);
-    if (m.r || m.w || m.f || m.l) b.marks[id] = m; else delete b.marks[id];
+    var b = book(), id = String(post.id), old = b.marks[id], off = Number(b.off[id]) || 0, t = old ? T.times(old) : { to: off, tw: off, tl: off }, m = Object.assign({}, old), now = Date.now(); // a copy: the kept book is only replaced
+    var r = m.r || 0, f = !!m.f, w = !!m.w, l = !!m.l;
+    fn(m); m.p = slim(post); m.t = now;
+    m.to = (m.r || 0) !== r || !!m.f !== f ? now : t.to; m.tw = !!m.w !== w ? now : t.tw; m.tl = !!m.l !== l ? now : t.tl;
+    if (m.r || m.w || m.f || m.l) { b.marks[id] = m; delete b.off[id]; } else { delete b.marks[id]; b.off[id] = m.t; } // off: when it was taken back, for a phone that still has it
     putBook(b);
   }
   // "Don't show": titles (rating below 0) and whole genres. They leave every suggestion; Search and Browse show them dimmed.
@@ -88,7 +99,9 @@
     return g || '';
   };
   T.genreHidden = function (slug) { return !!hides().genres[slug]; };
-  T.hideGenre = function (slug, name, on) { var b = book(); if (on) b.hide[slug] = { n: name, t: Date.now() }; else delete b.hide[slug]; putBook(b); };
+  T.hideGenre = function (slug, name, on) { var b = book(), t = Date.now(); if (on) { b.hide[slug] = { n: name, t: t }; delete b.off['g:' + slug]; } else { delete b.hide[slug]; b.off['g:' + slug] = t; } putBook(b); };
+  T.book = book; T.slim = slim; // for sync.js and ai.js
+  T.keep = function (b) { quiet = true; try { putBook(b); } finally { quiet = false; } }; // from a phone, so no phone has to fetch it
   T.hiddenList = function () {
     var b = book(), out = Object.keys(b.hide).map(function (k) { return { slug: k, name: b.hide[k].n, t: b.hide[k].t }; });
     Object.keys(b.marks).forEach(function (k) { if (b.marks[k].r < 0) out.push({ post: b.marks[k].p, t: b.marks[k].t }); });
@@ -104,29 +117,47 @@
     Object.keys(h).forEach(function (id) {
       var x = h[id], r = N.progress.get(id), m = b.marks[id] || { t: x.ts };
       if (m.w || !x.post || !N.progress.finished(r, x.post) || (opts(x.post).is_series && Date.now() - x.ts < 14 * DAY)) return;
-      m.w = 1; if (!m.p) m.p = slim(x.post); b.marks[id] = m;
+      m.w = 1; delete m.tw; if (!m.p) m.p = slim(x.post); b.marks[id] = m;
     });
     b.imp = true; putBook(b);
   };
   // finished or marked as watched: the ones you liked first, then the latest; a rewatch in progress is under Continue watching
   T.again = function () {
     var ms = book().marks, loc = N.store.get('wpLocal', {});
-    function liked(m) { return m.r > 0 || m.f ? 1 : 0; }
+    function liked(m) { var o = T.opinionOf(m); return o === 'love' ? 2 : o === 'like' ? 1 : 0; }
     return Object.keys(ms).filter(function (id) {
       var m = ms[id], l = loc[id]; if (!m.w || m.r < 0 || !m.p) return false;
       return !(l && l.at > m.t && Date.now() - l.at < 14 * DAY && !N.progress.finished(l, m.p));
     }).map(function (id) { return ms[id]; }).sort(function (a, b) { return liked(b) - liked(a) || b.t - a.t; }).map(function (m) { return m.p; });
   };
   T.rate = function (post, r) { mark(post, function (m) { m.r = r; }); };
+  // The one opinion about a title: 'nope' (r below 0), 'like' (r above 0), 'love' (f, 30nama's own Favorites) or ''. Both liked and a favorite, from before there was one button, is love.
+  T.opinionOf = function (m) { return !m ? '' : m.r < 0 ? 'nope' : m.f ? 'love' : m.r > 0 ? 'like' : ''; };
+  T.opinion = function (id) { return T.opinionOf(book().marks[String(id)]) || (!judged[uid() + ':' + id] && N.lib.has('favorite', id) ? 'love' : ''); };
+  // Saved here at once; 30nama's Favorites follow. One call there both adds and removes, so they go one after another. Rejects when that list could not be changed.
+  var favWork = Promise.resolve(), judged = {}; // judged: answered here since the app opened, which counts before 30nama's list has followed
+  T.judge = function (post, o) {
+    var u = uid(), was = T.opinion(post.id) === 'love'; judged[u + ':' + post.id] = 1; if (o !== 'love') unlist(post);
+    mark(post, function (m) { m.r = o === 'nope' ? -1 : o === 'like' ? 1 : 0; m.f = o === 'love' ? 1 : 0; });
+    if (!N.isLoggedIn()) return Promise.resolve();
+    var work = favWork.then(function () { return N.lib.fresh(); }).then(function () {
+      var love = T.opinionOf(book().marks[String(post.id)]) === 'love';
+      if (u === uid() && N.lib.has('favorite', post.id) !== love) return N.lib.toggle('favorite', post.id, post);
+    });
+    favWork = work.catch(function () {});
+    return o === 'love' || was ? work : favWork; // without a love before or after, there was nothing to change there
+  };
+  function unlist(post, key) { var l = open().lists[key || favKey()]; if (l) l.p = l.p.filter(function (p) { return String(p.id) !== String(post.id); }); }
   T.setWatched = function (post, w) { mark(post, function (m) { m.w = w ? 1 : 0; }); N.ui.seen = T.watchedMap(); };
   T.noteList = function (post, group, on) {
-    var l = group === 'favorite' && !on && open().lists[favKey()]; if (l) l.p = l.p.filter(function (p) { return String(p.id) !== String(post.id); });
+    if (!on) unlist(post, group === 'favorite' ? favKey() : savedKey());
     mark(post, function (m) { m[group === 'favorite' ? 'f' : 'l'] = on ? 1 : 0; });
   };
   T.finish = function (posts) { posts.forEach(function (p) { T.rate(p, 1); }); var b = book(); b.asked = true; putBook(b); };
-  T.count = function () { var m = book().marks; return Object.keys(m).filter(function (k) { return m[k].r > 0; }).length; };
+  T.count = function () { var m = book().marks; return Object.keys(m).filter(function (k) { return m[k].r > 0 || (m[k].f && !(m[k].r < 0)); }).length; };
   T.reset = function () {
-    var b = book(); Object.keys(b.marks).forEach(function (k) { var m = b.marks[k]; if (m.w || m.r < 0) { b.marks[k] = { p: m.p, t: m.t, w: m.w, r: m.r < 0 ? -1 : 0 }; } else delete b.marks[k]; });
+    // newer than what a phone has, or the next sync would bring the likes back
+    var b = book(); Object.keys(b.marks).forEach(function (k) { var m = b.marks[k]; if (!(m.r > 0 || m.f || m.l)) return; if (m.w || m.r < 0) { var t = T.times(m), now = Date.now(); b.marks[k] = { p: m.p, t: now, w: m.w, r: m.r < 0 ? -1 : 0, to: m.r < 0 ? t.to : now, tw: t.tw, tl: now }; } else { delete b.marks[k]; b.off[k] = Date.now(); } });
     b.asked = true; putBook(b);
   };
 
@@ -139,12 +170,12 @@
       sig[id] = { p: h.post, w: f >= 0.6 || (series && f >= 0.3) ? 1.5 : f < 0.1 && days > 14 && !series ? -0.5 : 0.3, t: h.ts };
     });
     ['wpLocal', 'wpServer'].forEach(function (k) { Object.keys(N.store.get(k, {})).forEach(function (id) { P.seen[id] = 1; }); });
-    (favorites || []).forEach(function (p, i) { P.seen[p.id] = 1; sig[p.id] = { p: p, w: 2.5, t: Date.now() - (i + 1) * 7 * DAY, liked: true }; });
+    (favorites || []).forEach(function (p, i) { P.seen[p.id] = 1; sig[p.id] = { p: p, w: 3, t: Date.now() - (i + 1) * 7 * DAY, liked: true }; });
     Object.keys(marks).forEach(function (id) {
-      var m = marks[id];
+      var m = marks[id], o = T.opinionOf(m), s0 = sig[id];
       if (m.r < 0) P.disliked[id] = 1;
       if (m.r || m.w || m.f) P.seen[id] = 1;
-      sig[id] = { p: m.p, w: m.r < 0 ? -3 : m.r > 0 ? 3 : m.f ? 2.5 : Math.max(sig[id] ? sig[id].w : 0, 1), t: m.t, liked: m.r > 0 || !!m.f };
+      sig[id] = { p: m.p, w: o === 'nope' ? -3 : o === 'love' ? 3 : o === 'like' ? 2 : Math.max(s0 ? s0.w : 0, 1), t: m.t, liked: o === 'love' || o === 'like' || (!o && !!s0 && !!s0.liked) };
     });
     var gs = {}, gn = {}, ks = {}, kn = {}, list = Object.keys(sig).map(function (id) { return sig[id]; });
     list.forEach(function (s) {
@@ -180,7 +211,7 @@
       cache.week = weekNow();
       Object.keys(cache.lists).forEach(function (k) {
         if (k.indexOf('service:') === 0 && Date.now() - cache.lists[k].t < 21 * DAY) return; // stays up until its next list is ready
-        if (k.indexOf('month:' + month() + ':') !== 0 && k.indexOf('favorites:') !== 0) delete cache.lists[k];
+        if (k.indexOf('month:' + month() + ':') !== 0 && k.indexOf('favorites:') !== 0 && k.indexOf('watchlist:') !== 0) delete cache.lists[k];
       });
       Object.keys(cache.found).forEach(function (k) { var f = cache.found[k]; if (Date.now() - f.t > (f.p ? 60 : 7) * DAY) delete cache.found[k]; });
     }
@@ -563,7 +594,11 @@
     return pages(t, 4 + n * 3, 3).then(function (ps) { return ps.filter(function (p) { var v = imdb(p).v; return v >= 2000 && v <= 90000; }).sort(by(quality)); });
   }
   function favKey() { return 'favorites:' + uid(); }
-  function taste() { return profile(N.isLoggedIn() ? list(favKey()) : []); }
+  D.favorites = function () { return N.isLoggedIn() ? list(favKey()) : []; };
+  // the account's watchlist on 30nama, also what was saved on its site or before this app
+  function savedKey() { return 'watchlist:' + uid(); }
+  D.saved = function () { return N.isLoggedIn() ? list(savedKey()) : []; };
+  function taste() { return profile(D.favorites()); }
   function pickQueries(P) {
     if (!P.ready) return [];
     var ks = ['movie', 'series'], out = []; if ((P.kinds.anime || 0) > 0.15) ks.push('anime');
@@ -667,7 +702,9 @@
     var WK = 8 * DAY, seq = Promise.resolve();
     fails = 0; noCharts = false; open();
     function add(fn) { seq = seq.then(fn); }
-    if (N.isLoggedIn()) add(function () { return N.profiles.id ? null : step(favKey(), DAY, function () { return get('user_list', N.lib.listParams('favorite', 1)).then(postsOf); }); });
+    if (N.isLoggedIn()) [['favorite', favKey], ['watchlist', savedKey]].forEach(function (x) {
+      add(function () { return N.profiles.id ? null : step(x[1](), DAY, function () { return get('user_list', N.lib.listParams(x[0], 1)).then(postsOf); }); });
+    });
     [['movie', season()], ['series', 0]].forEach(function (x) {
       var key = 'month:' + month() + ':' + x[0];
       add(function () { return step(key, DAY, function () {
@@ -729,7 +766,7 @@
     var pool = [], cnt = {}, w = weekNow(), near = {}; if (!P.ready) return [];
     anchors(P).forEach(function (a) { shownOf('because:' + a.p.id).forEach(function (p) { near[p.id] = 0.25; }); }); // close to what you just liked
     pickQueries(P).forEach(function (x) { pool = pool.concat(shownOf(x.key)); });
-    Object.keys(open().lists).forEach(function (k) { if (k.indexOf('favorites:') && k.indexOf('pick:')) pool = pool.concat(shownOf(k)); });
+    Object.keys(open().lists).forEach(function (k) { if (k.indexOf('favorites:') && k.indexOf('watchlist:') && k.indexOf('pick:')) pool = pool.concat(shownOf(k)); });
     pool = uniq(pool.concat((home.suggested && home.suggested.posts) || [])).filter(function (p) { return !P.seen[p.id] && !T.hidden(p) && !opts(p).coming_soon; });
     return pool.map(function (p) { return { p: p, s: P.score(p, w) + (near[p.id] || 0) }; }).sort(function (a, b) { return b.s - a.s; }).map(function (x) { return x.p; })
       .filter(function (p) { var k = kind(p); cnt[k] = (cnt[k] || 0) + 1; return cnt[k] <= PER * 8 / 3; }).slice(0, PER * 4); // keep a mix of kinds

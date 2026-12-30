@@ -18,6 +18,34 @@ enum AudioMix: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// The quality a title starts with, chosen in Settings. A quality chosen for one playback is not limited by it.
+enum StartQuality: String, CaseIterable {
+    case highest, auto, full = "1080", hd = "720", low = "480"
+    static let key = "start-quality"
+    static var current: StartQuality { UserDefaults.standard.string(forKey: key).flatMap(Self.init) ?? .highest }
+    /// The most lines a picture may have, or nil.
+    var limit: Int? { Int(rawValue) }
+    @MainActor func name(_ store: AppStore) -> String {
+        switch self {
+        case .highest: store.tr("Highest", "بالاترین")
+        case .auto: store.tr("Auto", "خودکار")
+        default: store.tr("Up to \(rawValue)p", "تا \(rawValue)p")
+        }
+    }
+    /// Best first, then ordered by this choice: what fits it, what does not say, and the least above it. Nothing is left out, in case the rest fails.
+    func order(_ ranked: [MediaSource]) -> [MediaSource] {
+        guard let limit else {
+            guard self == .auto else { return ranked }
+            // A stream that the player may lower and raise with the connection.
+            let free = ranked.filter { $0.adaptive && $0.ceiling == 0 }
+            return free + ranked.filter { !($0.adaptive && $0.ceiling == 0) }
+        }
+        let above = ranked.filter { $0.height > limit }
+        return ranked.filter { $0.height > 0 && $0.height <= limit } + ranked.filter { $0.height == 0 }
+            + above.enumerated().sorted { ($0.element.height, $0.offset) < ($1.element.height, $1.offset) }.map(\.element)
+    }
+}
+
 struct MediaSource: Identifiable, Hashable, Sendable {
     var url: URL
     var height: Int = 0

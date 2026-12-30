@@ -22,10 +22,11 @@ struct HomeView: View {
                                withAnimation { continueRecords.removeAll { $0.id == post.id } }
                                Task { try? await store.dismiss(post) }
                            }, own: true)
+                PickRail(filler: Array(discover.rows.flatMap(\.posts).prefix(6)))
                 ForEach(discover.rows) { row in
                     PosterRail(title: row.title.value(store.fa), posts: row.posts, more: row.more)
                 }
-                if !home.isNull && !store.taste.marks.values.contains(where: { $0.rating > 0 }) {
+                if !home.isNull && !store.taste.marks.values.contains(where: { $0.opinion == .like || $0.opinion == .love }) {
                     Button { choosingTaste = true } label: {
                         Label(store.tr("Pick titles you like for better suggestions", "برای پیشنهاد بهتر، عنوان‌های محبوبتان را انتخاب کنید"), systemImage: "hand.thumbsup")
                             .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 44)
@@ -40,6 +41,7 @@ struct HomeView: View {
         .onChange(of: phase) { _, value in if value == .active { discover.turnIfDue(store) } }
         .onChange(of: store.taste) { _, _ in discover.tasteChanged(store, home: home) }
         .sheet(isPresented: $choosingTaste) { TastePickerView().environmentObject(store) }
+        .onChange(of: store.data.dismissed) { _, gone in continueRecords.removeAll { gone.contains($0.id) } }
         .onChange(of: store.data.history.mapValues(\.updated)) { _, _ in
             var seen = Set<String>()
             let current = continueRecords.compactMap { record -> ProgressRecord? in

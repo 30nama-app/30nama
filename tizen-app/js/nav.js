@@ -173,6 +173,7 @@
       if (nav.cur && nav.cur.onlong) { holdStart(nav.cur); return; }
       if (nav.cur) { if (nav.cur.onenter) nav.cur.onenter(); else nav.cur.click(); }
     }
+    else if (k === K.PLAY || k === K.PLAYPAUSE) { e.preventDefault(); if (!e.repeat && nav.onPlay) nav.onPlay(); }
     else if (k === K.TAB) { e.preventDefault(); } // native Tab must not scroll the fixed TV canvas
   });
   // mouse support for desktop testing (only on real pointer movement, so content sliding under a still cursor never steals focus)

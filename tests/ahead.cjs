@@ -4,10 +4,11 @@ const http = require('http'), crypto = require('crypto'), assert = require('asse
 require('../tizen-app/service/service.js');
 const MB = 1048576, film = crypto.randomBytes(90 * MB), BASE = 'http://127.0.0.1:8130';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-let open = 0, most = 0, single = false, refused = 0, drops = 0, sent = 0, later = 0;
+let open = 0, most = 0, single = false, refused = 0, drops = 0, sent = 0, later = 0, busy = 0;
 const now0 = Date.now; Date.now = () => now0() + later; // the viewer stays somewhere for a while
 const server = http.createServer((req, res) => {
   if (req.url === '/film.mkv') { res.writeHead(302, { Location: '/real.mkv' }); res.end(); return; }
+  if (busy > 0 && open >= 1) { busy--; res.writeHead(502); res.end(); return; }
   if (single && open >= 1) { refused++; res.writeHead(503); res.end(); return; }
   const m = /bytes=(\d+)-(\d+)/.exec(req.headers.range), from = +m[1], to = Math.min(+m[2], film.length - 1);
   open++; most = Math.max(most, open); let at = from, over = false;
@@ -48,6 +49,8 @@ const same = (got, a) => assert.ok(got.equals(film.subarray(a, a + got.length)),
 
   // A jump, and connections that break on the way.
   s = await start(url); drops = 3; same(await range(s.id, 41 * MB + 123, 66 * MB), 41 * MB + 123); assert.strictEqual(drops, 0);
+  // A server that is busy for a moment (502) does not make the rest of the film slower: more connections open again.
+  s = await start(url); busy = 2; most = 0; same(await range(s.id, 0, 30 * MB), 0); assert.strictEqual(busy, 0); most = 0; same(await range(s.id, 30 * MB, 60 * MB), 30 * MB); assert.ok(most >= 3, 'connections after a 502: ' + most);
   // A server that allows one connection only.
   single = true; s = await start(url); same(await range(s.id, 0, 30 * MB), 0); assert.ok(refused > 0);
   await json('/ahead/' + s.id, { method: 'POST' }); assert.strictEqual((await fetch(BASE + '/ahead/' + s.id)).status, 404);

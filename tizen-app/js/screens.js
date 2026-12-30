@@ -14,6 +14,27 @@
     var a = r.posts || r.items || r.list || (r instanceof Array ? r : []);
     return a.filter(function (x) { var p = x && x.post ? x.post : x; return p && p.id; });
   }
+  // the position of a Continue watching entry in words: "S1 · E4 · 25 min left"
+  function cwNorm(x0) {
+    var c = x0.continue_watching || x0, t = Number(c.time || c.position || 0), d = Number(c.duration || 0);
+    var season = c.season || (c.info && c.info.season), ep = c.episode || (c.info && c.info.episode), parts = [];
+    if (season && ep) parts.push('S' + season + ' · E' + N.ui.epLabel(ep));
+    var sub = parts.join(''), left = d && t ? Math.max(1, Math.round((d - t) / 60)) : 0;
+    if (left) parts.push(left + ' ' + N.t('minLeft'));
+    return { prog: d ? Math.min(1, t / d) : 0, label: parts.join(' · '), sub: sub, left: left };
+  }
+  // what was watched last and is not finished: {id, name, sub, left, pic}, or null
+  N.last = function () {
+    if (!N.isLoggedIn()) return Promise.resolve(null);
+    var own = !N.profiles.id; // 30nama's list belongs to the account's own profile
+    return (own ? N.api.cached('continue_watching', {}, N.api.P.cw).catch(function () { return null; }) : Promise.resolve([])).then(function (r) {
+      var m = N.wp.cw(r ? extractPosts(r) : null, cwItems(r)), at = -1;
+      m.posts.forEach(function (p, i) { if (at < 0 && !N.taste.watched(p.id)) at = i; });
+      if (at < 0) return null;
+      var p = m.posts[at], n = cwNorm(m.raw[at] || p);
+      return { id: String(p.id), name: N.title(p), sub: n.sub, left: n.left, pic: N.img(p) };
+    });
+  };
   function userObj(r) { return (r && r.user_session) ? r : (r && r.user && r.user.user_session ? r.user : null); }
   function errorView(root, e, retry) {
     root.innerHTML = '';
@@ -123,10 +144,11 @@
     var dead = false, st = { mode: 'hero', row: 0 };
     var heroes = [], defs = [], rowEls = [], tracks = [], cards = [], mem = [], tops = [], cwIds = {}, rowObjs = [], shownHero = null;
     var bb, bbE, dotsEl, playBtn, detBtn, heroUi, rowsEl, noteBtn = null, noteEl = null;
+    var touched = 0, builtT = Date.now(); // until a key is pressed, Home stays on what was being watched
     var curPost = null, curEb = '', curImm = false, shownKey = '', fT = null, bbT = null, flip = false, lastAct = Date.now(), advT = null, askT = null, rowsTy = null, heroIdx = 0, heroNav = 0, heroT = null, chPrev = null, chNext = null;
     root.classList.add('home');
     var sk = skeletonHome(root);
-    function act() { lastAct = Date.now(); }
+    function act() { lastAct = Date.now(); touched = 1; }
     document.addEventListener('keydown', act);
 
     function load() {
@@ -160,13 +182,42 @@
       refreshHeroes();
       if (heroes[heroIdx]) playBtn.lastChild.textContent = cwIds[heroes[heroIdx].id] ? N.t('resume') : N.t('play');
     }
-    function cwNorm(x0, raw) {
-      var c = x0.continue_watching || x0, t = Number(c.time || c.position || 0), d = Number(c.duration || 0);
-      var season = c.season || (c.info && c.info.season), ep = c.episode || (c.info && c.info.episode);
-      var parts = [];
-      if (season && ep) parts.push('S' + season + ' · E' + N.ui.epLabel(ep));
-      if (d && t) parts.push(Math.max(1, Math.round((d - t) / 60)) + ' ' + N.t('minLeft'));
-      return { prog: d ? Math.min(1, t / d) : 0, label: parts.join(' · ') };
+
+    /* ---- the row from OpenAI (ai.js): right after Continue watching, and chosen again only when somebody presses for it ---- */
+    function aiDef() {
+      var x = N.ai.picks(), can = N.ai.ready(); if (!x && !can) return null;
+      var ps = x ? x.items.map(function (i) { return Object.assign({}, i.p, { _why: i.w }); }) : [];
+      if (can) ps.unshift({ id: 'ai-refresh', _ai: x ? 'aiRefresh' : 'aiGet', _about: x ? x.about : '' }); // the button is the first card
+      return { key: 'ai', title: N.t('aiRow'), kind: 'poster', posts: ps, t: x ? x.t : 0 };
+    }
+    // pictures for the button: the later picks, which are not on the screen next to it, or titles this viewer watched
+    function aiFaces(p) {
+      var x = p._ai === 'aiRefresh' && N.ai.picks(), list = x ? x.items.map(function (i) { return i.p; }).reverse() : N.taste.again().concat(heroes, slides());
+      return list.filter(function (y, i) { return N.img(y) && list.indexOf(y) === i; });
+    }
+    function aiCard(p) {
+      var c = el('div', 'card f k-p ai-card'), b = el('div', 'ai-b'); c._post = p;
+      // three titles it goes by or picked last, fanned out like tickets
+      var art = el('div', 'ai-art'); aiFaces(p).slice(0, 3).forEach(function (x) { var im = el('img'); im.alt = ''; im.decoding = 'async'; im.onload = function () { im.classList.add('in'); }; im.onerror = function () { im.style.display = 'none'; }; im.src = N.img(x); art.appendChild(im); });
+      c.appendChild(art);
+      b.appendChild(ui.icon(p._ai === 'aiGet' ? 'spark' : 'refresh')); b.appendChild(el('i', 'ai-spin')); c._t = el('span', '', ''); b.appendChild(c._t); c.appendChild(b);
+      c.onclick = function () {
+        if (N.ai.busy) return;
+        N.ai.refresh().then(function () { if (N.where() !== 'home' && !N.player.open) N.toast(N.t('aiReady'), 4000); }, function (e) { if (e.kind !== 'gone' && !N.player.open) N.toast(N.ai.say(e), 6000); });
+      };
+      paintAi(c); return c;
+    }
+    function paintAi(c) { c.classList.toggle('busy', !!N.ai.busy); c._t.textContent = N.t(N.ai.busy ? 'aiThinking' : c._post._ai); if (curPost === c._post) apply(false); }
+    function firstOf(r) { return r.cs.length > 1 && r.cs[0]._post._ai ? 1 : 0; } // the first title, with the button one step before it
+    function xAt(ri, i) { var cs = cards[ri]; return cs[i === 1 && cs[0]._post._ai ? 0 : i]._x; }
+    function syncAi() {
+      if (dead || !rowsEl) return; var ri = -1, d = aiDef(); defs.forEach(function (x, i) { if (x.key === 'ai') ri = i; });
+      if (ri < 0) { if (d) insertRowAt(makeRow(d), defs[0] && defs[0].key === 'cw' ? 1 : 0); return; }
+      if (!d) { dropRow(ri, cards[ri].indexOf(N.nav.cur) >= 0); return; }
+      if (defs[ri].t !== d.t || defs[ri].posts.length !== d.posts.length) {
+        var waited = cards[ri][0]._post._ai && N.nav.cur === cards[ri][0]; swapRow(ri, makeRow(d));
+        if (waited && cards[ri][1]) N.nav.focus(cards[ri][1], true);
+      } else if (cards[ri][0]._post._ai) paintAi(cards[ri][0]);
     }
 
     var builtAt = N.discover.slot();
@@ -174,9 +225,10 @@
     var featured = [];
     function slides() {
       var out = [], ids = {}, cw = null;
-      defs.forEach(function (d) { if (d.key === 'cw') cw = d.posts.filter(function (p) { return !N.taste.watched(p.id); })[0]; });
+      var cwRaws = {};
+      defs.forEach(function (d) { if (d.key === 'cw') { cw = d.posts.filter(function (p) { return !N.taste.watched(p.id); })[0]; d.posts.forEach(function (p, i) { cwRaws[p.id] = d.raw[i] || p; }); } });
       function add(p) { if (p && !ids[p.id]) { ids[p.id] = 1; out.push(p); } }
-      if (cw) add(Object.assign({}, cw, { _eb: N.t('continueWatching') }));
+      if (cw) { var n = cwNorm(cwRaws[cw.id] || {}); add(Object.assign({}, cw, { _cw: 1, _eb: N.t('continueWatching') + (n.label ? ' · ' + n.label : '') })); }
       N.discover.heroes().forEach(add);
       featured.forEach(function (p) { if (out.length < 5) add(p); });
       return out;
@@ -187,6 +239,7 @@
       function sig(l) { return l.map(function (p) { return p.id + (p._eb || ''); }).join(); }
       if (!list.length || sig(list) === sig(heroes)) return;
       list.forEach(function (p, i) { if (cur && p.id === cur.id) at = i; });
+      if (list[0]._cw && !touched && st.mode === 'hero') at = 0; // it arrived after Home was drawn: one press goes on with it
       heroes = list; drawDots(); setHero(at < 0 ? 0 : at, false);
     }
     // rows that finish loading while Home is open slide into their place; the current view stays where it is
@@ -196,7 +249,7 @@
       N.discover.rows().forEach(function (d) {
         before.push(d.key);
         if (defs.some(function (x) { return x.key === d.key; })) return;
-        var at = 0; defs.forEach(function (x, i) { if (x.key === 'cw' || x.key.indexOf('tm_') === 0 || before.indexOf(x.key) >= 0) at = i + 1; });
+        var at = 0; defs.forEach(function (x, i) { if (x.key === 'cw' || x.key === 'ai' || x.key.indexOf('tm_') === 0 || before.indexOf(x.key) >= 0) at = i + 1; });
         insertRowAt(makeRow(d), at);
       });
       refreshHeroes();
@@ -206,6 +259,7 @@
       featured = ((h.hero_header && h.hero_header.posts) || []).filter(function (p) { return !N.taste.hidden(p); }).slice(0, 8);
       cwPosts.forEach(function (p) { cwIds[p.id] = true; });
       if (cwPosts.length) defs.push(cwDef(cwPosts, cwRaw));
+      var ai = aiDef(); if (ai) defs.push(ai); N.ai.on(syncAi);
       heroes = slides();
       N.discover.on(syncRows); N.discover.start(h);
       N.discover.rows().forEach(function (d) { defs.push(d); });
@@ -262,15 +316,15 @@
 
     // one row = {d, row, tr, cs, ws}; d.posts are cards in order. Closures resolve the row index lazily (rows can be inserted above).
     function addCard(r, p, i) {
-      var d = r.d, c = ui.card(p, d.kind, { rank: i + 1 });
-      if (d.key !== 'cw') c.onlong = function () { ui.hideMenu(p, function () { N.rerender(); }); };
+      var d = r.d, c = p._ai ? aiCard(p) : ui.card(p, d.kind, { rank: i + 1 });
+      if (d.key !== 'cw' && !p._ai) c.onlong = function () { ui.rateMenu(p, function () { N.rerender(); }); };
       if (d.kind === 'land') {
         var n = cwNorm(d.raw[i] || p), lb = n.label || N.title(p);
         c._mq = ui.mq(lb, 'lbl'); c.appendChild(c._mq);
         if (n.prog > 0) { var pb = el('div', 'prog'), pi = el('i'); pi.style.transform = 'scaleX(' + n.prog.toFixed(3) + ')'; pb.appendChild(pi); c.appendChild(pb); }
       }
       c.onfocus2 = function () { onCardFocus(defs.indexOf(d), r.cs.indexOf(c)); }; // cards can be removed: the index is looked up
-      c.onclick = function () { goDetails(p, false); };
+      if (!p._ai) c.onclick = function () { goDetails(p, false); };
       if (d.key === 'cw') c.onlong = function () { askDismiss(r, c); };
       r.tr.appendChild(c); r.cs.push(c); r.ws.push(d.kind === 'land' ? 400 : d.kind === 'top' ? (i + 1 >= 10 ? 420 : 300) : 200);
       if (i < 10) ui.load(c);
@@ -278,7 +332,7 @@
     /* ---- Continue Watching: long OK on a card offers Delete ---- */
     function askDismiss(r, c) {
       if (c._dismissing) return;
-      N.confirm({ title: N.t('cwRemoveTitle'), body: N.title(c._post), ok: N.t('remove'), danger: true, focusOk: true, onOk: function () {
+      N.confirm({ title: N.t('cwRemoveTitle'), body: N.title(c._post) + ' · ' + N.t('cwRemoveBody'), ok: N.t('remove'), danger: true, focusOk: true, onOk: function () {
         c._dismissing = true; c.classList.add('pending');
         N.wp.dismiss(c._post.id).then(function () {
           if (dead) return; dropCard(r, c); N.toast(N.t('cwRemoved'));
@@ -321,18 +375,18 @@
     }
     function makeRow(d) {
       var row = el('div', 'hrow'), hd = el('div', 'hrow-h', d.title), tr = el('div', 'track'), r = { d: d, row: row, tr: tr, cs: [], ws: [] };
-      hd.appendChild(el('small', '', N.t(d.key === 'cw' ? 'cwHold' : 'hideHold')));
+      if (d.posts.length > 1 || !d.posts[0]._ai) hd.appendChild(el('small', '', N.t(d.key === 'cw' ? 'cwHold' : 'hideHold')));
       row.appendChild(hd); row.appendChild(tr);
       d.posts.forEach(function (p, i) { addCard(r, p, i); });
       ui.layoutTrack(tr, r.cs, r.ws);
       return r;
     }
-    function pushRow(r) { defs.push(r.d); rowEls.push(r.row); tracks.push(r.tr); cards.push(r.cs); mem.push(0); rowsEl.appendChild(r.row); rowObjs.push(r); }
+    function pushRow(r) { defs.push(r.d); rowEls.push(r.row); tracks.push(r.tr); cards.push(r.cs); mem.push(firstOf(r)); rowsEl.appendChild(r.row); rowObjs.push(r); }
     function recalcTops() { tops.length = 0; for (var k = 0; k < rowEls.length; k++) tops.push(rowEls[k].offsetTop); if (noteEl) tops.push(noteEl.offsetTop); }
     // insert a TMDB row at index `at`, keeping the current view stable
     function insertRowAt(r, at) {
       var curD = st.mode === 'browse' && defs[st.row] ? defs[st.row] : null;
-      defs.splice(at, 0, r.d); rowEls.splice(at, 0, r.row); tracks.splice(at, 0, r.tr); cards.splice(at, 0, r.cs); mem.splice(at, 0, 0); rowObjs.splice(at, 0, r); rowWin.splice(at, 0, undefined);
+      defs.splice(at, 0, r.d); rowEls.splice(at, 0, r.row); tracks.splice(at, 0, r.tr); cards.splice(at, 0, r.cs); mem.splice(at, 0, firstOf(r)); rowObjs.splice(at, 0, r); rowWin.splice(at, 0, undefined);
       rowsEl.insertBefore(r.row, rowEls[at + 1] || noteEl || null);
       recalcTops();
       instant(root, function () {
@@ -347,7 +401,7 @@
       r.row.className = rowEls[ri].className; rowsEl.replaceChild(r.row, rowEls[ri]);
       defs[ri] = r.d; rowEls[ri] = r.row; tracks[ri] = r.tr; cards[ri] = r.cs; rowObjs[ri] = r; mem[ri] = at; rowWin[ri] = undefined;
       recalcTops();
-      instant(root, function () { ui.slideTo(r.tr, r.cs[at]._x); if (had) N.nav.focus(r.cs[at], true); });
+      instant(root, function () { ui.slideTo(r.tr, xAt(ri, at)); if (had) N.nav.focus(r.cs[at], true); });
       windowRow(ri, at);
     }
     var tmRows = {}, tmFeeds = [];
@@ -364,10 +418,9 @@
             var d = { key: 'tm_' + x[0], title: N.t(x[1]), kind: 'poster', posts: items.map(function (it) { return it.post; }).filter(function (p) { return !N.taste.hidden(p); }) };
             if (!d.posts.length) return;
             r = tmRows[x[0]] = makeRow(d); r.n = items.length;
-            var at = 0; while (at < defs.length && (defs[at].key === 'cw' || defs[at].key.indexOf('tm_') === 0)) at++;
             // keep trend < fresh < pop order
             var order = { tm_trend: 0, tm_fresh: 1, tm_pop: 2 };
-            at = 0; while (at < defs.length && (defs[at].key === 'cw' || (order[defs[at].key] !== undefined && order[defs[at].key] < order[d.key]))) at++;
+            var at = 0; while (at < defs.length && (defs[at].key === 'cw' || defs[at].key === 'ai' || (order[defs[at].key] !== undefined && order[defs[at].key] < order[d.key]))) at++;
             insertRowAt(r, at);
           } else {
             var seen = {}; r.d.posts.forEach(function (p) { seen[p.id] = 1; });
@@ -384,15 +437,22 @@
 
     /* ---- billboard + stage follow ---- */
     function eyebrowFor(p, key, rank) {
+      if (key === 'hero' && p._cw) return p._eb;
       if (key === 'hero') return p._eb ? p._eb + ' · ' + ui.typeLabel(p, true) : (p._hero ? N.t('trendingNow') : N.t('featured')) + ' · ' + ui.typeLabel(p, true);
       if (key === 'top_10') return N.t('top10') + ' · #' + rank;
       if (key === 'cw') return N.t('continueWatching');
+      if (key === 'ai') return N.t('aiRow') + (p._ai ? '' : ' · ' + ui.typeLabel(p, true));
       return ui.typeLabel(p, true);
     }
     function fill(p, eb) {
+      bbE.plot.classList.toggle('why', !!(p._why || p._ai));
+      if (p._ai) { // the button
+        bbE.eb.textContent = eb; bbE.title.classList.remove('has-logo'); bbE.title.textContent = N.t(N.ai.busy ? 'aiThinking' : p._ai); bbE.sub.style.display = 'none'; bbE.meta.innerHTML = '';
+        bbE.plot.textContent = N.ai.busy ? N.t('aiWait') : p._about || N.t('aiAbout'); shownHero = null; return;
+      }
       bbE.eb.textContent = eb; bbE.title.textContent = N.title(p);
       var o = other(p); bbE.sub.textContent = o; bbE.sub.style.display = o ? '' : 'none';
-      bbE.meta.innerHTML = ''; bbE.meta.appendChild(ui.meta(p)); bbE.plot.textContent = N.plot(p);
+      bbE.meta.innerHTML = ''; bbE.meta.appendChild(ui.meta(p)); bbE.plot.textContent = p._why || N.plot(p);
       bbE.title.classList.remove('has-logo'); shownHero = p;
       if (p._logo) {
         var im = el('img', 'logo'); im.alt = ''; im.decoding = 'async'; bbE.title.appendChild(im); bbE.title.classList.add('has-logo');
@@ -413,8 +473,9 @@
     function follow() { clearTimeout(fT); if (dead || !curPost) return; if (N.nav.isFast()) return; fT = setTimeout(function () { apply(false); }, 60); }
     function apply(first) {
       if (dead || !curPost) return;
-      var key = curPost.id + '|' + curEb;
+      var key = curPost.id + '|' + curEb + (curPost._ai ? '|' + !!N.ai.busy : '');
       if (key !== shownKey) { var f = !shownKey; shownKey = key; swapBB(curPost, curEb, f); }
+      if (curPost._ai) { var face = aiFaces(curPost).filter(N.cover)[0]; if (face) N.stage.show(face, {}); return; }
       N.stage.show(curPost, (curImm || first) ? { immediate: true, done: first ? function () { N.splashReady(); } : null } : {});
       curImm = false; N.prefetch.focus(curPost);
     }
@@ -440,6 +501,7 @@
     }
     function autoAdvance() {
       if (dead || st.mode !== 'hero' || heroes.length < 2 || document.body.classList.contains('calm') || N.player.open || N.nav.cur === chPrev || N.nav.cur === chNext || rail_open() || document.querySelector('.modal')) return;
+      if (!touched && heroes[heroIdx]._cw && Date.now() - builtT < 90000) return;
       if (Date.now() - lastAct < 9000 || Date.now() - heroNav < 12000) return;
       if (N.discover.slot() !== builtAt) { N.rerender(); return; } // the next two hours: new titles
       lastAct = Date.now(); setHero((heroIdx + 1) % heroes.length, false);
@@ -492,7 +554,7 @@
     }
     function onCardFocus(ri, i) {
       if (st.mode !== 'browse') { st.mode = 'browse'; root.classList.add('browse'); }
-      mem[ri] = i; setRow(ri); ui.slideTo(tracks[ri], cards[ri][i]._x);
+      mem[ri] = i; setRow(ri); ui.slideTo(tracks[ri], xAt(ri, i));
       windowRow(ri, i);
       var p = cards[ri][i]._post; curPost = p; curEb = eyebrowFor(p, defs[ri].key, i + 1);
       follow();
@@ -538,7 +600,7 @@
     load();
     return {
       destroy: function () {
-        dead = true; clearTimeout(askT); N.discover.off(syncRows); clearTimeout(fT); clearTimeout(bbT); clearTimeout(heroT); clearInterval(advT); document.removeEventListener('keydown', act);
+        dead = true; clearTimeout(askT); N.discover.off(syncRows); N.ai.off(syncAi); clearTimeout(fT); clearTimeout(bbT); clearTimeout(heroT); clearInterval(advT); document.removeEventListener('keydown', act);
         N.nav.offSettle(follow); N.nav.offSettle(winSettle); N.stage.cancel();
         var c = root.querySelector('.clock'); if (c) clearInterval(c._t);
       },
@@ -609,6 +671,8 @@
       var tagEl = null; if (tmOn) { tagEl = el('div', 'd-tag'); tagEl.dir = 'auto'; col.appendChild(tagEl); }
       var meta = ui.meta(post); meta.classList.add('d-meta'); col.appendChild(meta);
       var plot = el('div', 'd-plot d-fade', N.plot(post)); col.appendChild(plot);
+      // "Will I like it?" (ai.js): the answer in short, under the plot. The whole of it opens with its button.
+      var vd = el('div', 'd-ai d-fade'), vdS = el('b', 'tab'), vdT = el('span', 't'); vd.appendChild(el('i', 'ai-spin')); vd.appendChild(vdS); vd.appendChild(vdT); vd.hidden = true; col.appendChild(vd);
       var btns = el('div', 'd-btns d-fade'); col.appendChild(btns);
       var castEl = null;
       if (post.cast && post.cast.length) { castEl = el('div', 'd-cast d-fade', N.t('cast') + ': ' + post.cast.slice(0, 6).map(function (x) { return x.name; }).join(', ')); col.appendChild(castEl); }
@@ -616,7 +680,7 @@
 
       var startIdx = 0;
       // backend continue_watching vs the local record: whichever is further into the title wins
-      function pickStart() { resume = N.progress.pick(post.id, cw, items, post); startIdx = resume ? resume.idx : 0; }
+      function pickStart(at) { resume = N.progress.pick(post.id, cw, items, post, at); startIdx = resume ? resume.idx : 0; }
       pickStart();
       function play(i, withResume, url) {
         lastFocus = N.nav.cur; fromEps = !!(lastFocus && lastFocus._xRow === 'eps');
@@ -633,40 +697,98 @@
       btns.appendChild(playB);
       var epB = null;
       if (N.isLoggedIn()) {
-        ['watchlist', 'favorite'].forEach(function (group) {
-          var icon = group === 'watchlist' ? 'bookmark' : 'heart';
-          var b = ui.btn('', function () {
-            if (b._busy) return;
-            b._busy = true;
-            // optimistic: the button and toast change at once; a failed request flips them back
-            N.lib.toggle(group, post.id, post, function (added) {
-              paint(); N.taste.noteList(post, group, added); N.toast(N.t(added ? (group === 'watchlist' ? 'addedWatch' : 'addedFav') : (group === 'watchlist' ? 'removedWatch' : 'removedFav')));
-            }).catch(function () {
-              paint(); N.toast(N.t('listFailed'));
-            }).then(function () { b._busy = false; b.classList.remove('busy'); });
-          }, 'io lib-' + group, icon);
-          b._label = el('span', 'io-label', N.t(group)); b.appendChild(b._label);
-          function paint() { b.classList.toggle('on', N.lib.has(group, post.id)); }
-          b.onfocus2 = function () { heroFocus(); };
-          btns.appendChild(b); N.lib.ready().then(function () { if (!dead) paint(); });
-        });
+        var lb = ui.btn('', function () {
+          if (lb._busy) return;
+          lb._busy = true;
+          // optimistic: the button and toast change at once; a failed request flips them back
+          N.lib.toggle('watchlist', post.id, post, function (added) {
+            paintList(); N.taste.noteList(post, 'watchlist', added); N.toast(N.t(added ? 'addedWatch' : 'removedWatch'));
+          }).catch(function () {
+            paintList(); N.toast(N.t('listFailed'));
+          }).then(function () { lb._busy = false; });
+        }, 'io lib-watchlist', 'bookmark');
+        lb.appendChild(el('span', 'io-label', N.t('watchlist')));
+        function paintList() { lb.classList.toggle('on', N.lib.has('watchlist', post.id)); }
+        lb.onfocus2 = function () { heroFocus(); };
+        btns.appendChild(lb); N.lib.ready().then(function () { if (!dead) { paintList(); rateB._paint(); } });
       }
 
-      // taste: like / not for me / watched. Kept on this TV, so they work for guests too.
+      // taste: one button for what you think of it, and one for watched. Kept on this TV, so they work for guests too.
       var tasteBtns = [];
       function tasteBtn(icon, cls, label, on, fn) {
         var b = ui.btn('', function () { fn(); tasteBtns.forEach(function (x) { x._paint(); }); }, 'io ' + cls, icon), lb = el('span', 'io-label', label()); b.appendChild(lb);
         b._paint = function () { b.classList.toggle('on', on()); lb.textContent = label(); }; b._paint();
-        b.onfocus2 = function () { heroFocus(); }; tasteBtns.push(b); btns.appendChild(b);
+        b.onfocus2 = function () { heroFocus(); }; tasteBtns.push(b); btns.appendChild(b); return b;
       }
-      function rate(v) { var off = N.taste.rating(post.id) === v; N.taste.rate(post, off ? 0 : v); N.toast(N.t(off ? 'clearedT' : 'likedT')); }
-      tasteBtn('up', 'rate-up', function () { return N.t('like'); }, function () { return N.taste.rating(post.id) > 0; }, function () { rate(1); });
-      tasteBtn('hide', 'rate-down', function () { var w = N.taste.hidden(post); return !w ? N.t('hide') : w === 'title' ? N.t('hidTitle') : N.t('hidGenre').replace('%', w); }, function () { return !!N.taste.hidden(post); },
-        function () { ui.hideMenu(post, function () { tasteBtns.forEach(function (x) { x._paint(); }); }); });
+      var rateB = tasteBtn('up', 'rate', function () { var o = N.taste.opinion(post.id), w = N.taste.hidden(post); return o ? N.t(o) : w ? N.t('hidGenre').replace('%', w) : N.t('rate'); },
+        function () { return !!N.taste.opinion(post.id); }, function () { ui.rateMenu(post, function () { rateB._paint(); }); });
+      var paintRate = rateB._paint;
+      rateB._paint = function () {
+        var o = N.taste.opinion(post.id), pic = ui.OPINIONS.filter(function (x) { return x[0] === o; })[0]; paintRate();
+        rateB.replaceChild(ui.icon(pic ? pic[1] : 'up'), rateB.querySelector('.ico'));
+      };
+      rateB._paint();
       tasteBtn('eye', 'mark-seen', function () { return N.t(N.taste.watched(post.id) ? 'watched' : 'markWatched'); }, function () { return N.taste.watched(post.id); }, function () {
         var w = !N.taste.watched(post.id); N.taste.setWatched(post, w); N.toast(N.t(w ? 'watchedT' : 'unwatchedT'));
-        if (w && N.isLoggedIn() && cw) N.wp.dismiss(post.id).catch(function () {}); // a watched title leaves Continue watching
+        if (w && N.isLoggedIn() && cw) N.wp.dismiss(post.id).then(removed, function () {}); // a watched title leaves Continue watching
       });
+
+      // "Will I like it?": asked once and kept; the button then opens the answer
+      var aiB = null;
+      function paintAi() {
+        if (dead) return; var v = N.ai.said(post.id), busy = N.ai.thinking('v' + post.id);
+        if (!aiB && (v || N.ai.ready())) {
+          aiB = ui.btn('', function () {
+            if (N.ai.thinking('v' + post.id)) return;
+            if (N.ai.said(post.id)) openVerdict(); else askAi();
+          }, 'io ai-will', 'spark');
+          aiB.appendChild(el('span', 'io-label', N.t('aiWill'))); aiB.onfocus2 = function () { heroFocus(); }; btns.insertBefore(aiB, rateB);
+        }
+        if (aiB) { aiB.classList.toggle('on', !!v); aiB.classList.toggle('busy', busy); aiB.lastChild.textContent = N.t(busy ? 'aiReading' : v ? 'aiFull' : 'aiWill'); }
+        vd.hidden = !v && !busy; vd.classList.toggle('busy', busy); plot.classList.toggle('less', !vd.hidden);
+        vdS.textContent = !busy && v && v.s ? '⁦' + v.s + '/10⁩' : ''; vdS.className = 'tab' + (v ? ' s' + tone(v.s) : ''); vdS.style.display = vdS.textContent ? '' : 'none';
+        vdT.textContent = busy ? N.t('aiReading') : v ? v.why || v.feel : '';
+        if (xEl) { xTop(); xKeep(); }
+      }
+      function tone(n) { return n >= 7 ? 'hi' : n >= 4 ? 'mid' : 'lo'; }
+      function askAi() {
+        N.ai.judge(post).then(function () {
+          if (dead) return; // the whole answer opens by itself for somebody who waited for it
+          if (!N.player.open && N.nav.cur === aiB && !N.nav.scopes.length && !N.rail.open) openVerdict();
+        }, function (e) { if (!dead && e.kind !== 'gone' && !N.player.open) N.toast(N.ai.say(e), 5000); });
+      }
+      function openVerdict() {
+        var v = N.ai.said(post.id); if (!v) return; var t = el('div', 'ai-say');
+        function part(k, x) { if (!x) return; if (k) t.appendChild(el('div', 'h', N.t(k))); var e = el('div', 'p', x); e.dir = 'auto'; t.appendChild(e); }
+        part(v.s ? 'aiWhy' : '', v.s ? v.why : N.t(N.ai.taste() ? 'aiNoScore' : 'aiNoScoreOff')); part('aiFeel', v.feel); part('aiStory', v.story); part('aiWorld', v.world); part('aiSuits', v.suits);
+        if (!v.sure) part('', N.t('aiUnsure'));
+        if (v.src.length) part('', N.t('aiLooked') + ' ⁦' + v.src.map(function (u) { return u.split('/')[2].replace(/^www\./, ''); }).filter(function (h, i, l) { return l.indexOf(h) === i; }).join(', ') + '⁩');
+        openSheet({ a: N.title(post), r: v.s ? '⁦' + v.s + '/10⁩' : '', cls: 's' + tone(v.s), d: N.t('aiName'), node: t, more: N.ai.ready() ? [N.t('aiAgain'), askAi] : null });
+      }
+      N.ai.on(paintAi); current.aiOff = function () { N.ai.off(paintAi); };
+
+      // out of Continue watching, only while the title is in it
+      var rmB = null;
+      function inCw() { var r = resume || cw || N.progress.get(post.id); return !!r && (!!resume || !N.progress.finished(r, post)); }
+      function paintRm() {
+        if (!inCw()) { if (rmB) { if (N.nav.cur === rmB) N.nav.focus(playB, true); btns.removeChild(rmB); rmB = null; } return; }
+        if (rmB) return;
+        rmB = ui.btn('', function () {
+          var b = rmB; if (b._busy) return;
+          N.confirm({ title: N.t('cwRemoveTitle'), body: N.t('cwRemoveBody'), ok: N.t('remove'), danger: true, focusOk: true, onOk: function () {
+            b._busy = true; b.classList.add('busy');
+            N.wp.dismiss(post.id).then(function () { N.toast(N.t('cwRemoved')); removed(); }, function () { b._busy = false; b.classList.remove('busy'); N.toast(N.t('cwRemoveFailed')); });
+          } });
+        }, 'io rm', 'x');
+        rmB.appendChild(el('span', 'io-label', N.t('cwRemove'))); rmB.onfocus2 = function () { heroFocus(); }; btns.appendChild(rmB);
+      }
+      // the page as for a title that was never played
+      function removed() {
+        cw = null; if (dead || N.player.open) return;
+        pickStart(); if (!waiting) playB.lastChild.textContent = items.length ? playLabel() : N.t('play');
+        paintRm(); if (epRow) atEpisode(startIdx);
+      }
+      paintRm();
 
       // trailer: appears once an official one is found
       N.trailer.find(post).then(function (v) {
@@ -675,7 +797,7 @@
         btns.insertBefore(tb, (qualB || epB || playB).nextSibling);
       });
 
-      // quality: what this movie, or the episode Play would start, is available in. Play itself always takes the highest.
+      // quality: what this movie, or the episode Play would start, is available in. Play itself takes the one from Settings.
       var qualB = null;
       function buildQual() {
         if (qualB || !items.some(N.player.playable)) return;
@@ -791,11 +913,12 @@
         var row = el('div', 'hrow'), hd = el('div', 'hrow-h', title), tr = el('div', 'track'), r = { key: key, el: row, tr: tr, cs: [], ws: [], mem: 0 }, at = 0;
         row.style.height = height + 'px'; row.appendChild(hd); row.appendChild(tr);
         if (!xEl) { xEl = el('div', 'd-x'); xEl.appendChild(el('div', 'd-x-bg')); xEl.onnav = xNav; dpage.appendChild(xEl); }
-        xEl.style.top = Math.max(872, Math.min(960, col.offsetTop + col.offsetHeight + 24)) + 'px'; // clear of a long title
+        xTop();
         while (xRows[at] && XORDER.indexOf(xRows[at].key) < XORDER.indexOf(key)) at++;
         xEl.insertBefore(row, xRows[at] ? xRows[at].el : null); xRows.splice(at, 0, r);
         xKeep(); return r;
       }
+      function xTop() { xEl.style.top = Math.max(872, Math.min(960, col.offsetTop + col.offsetHeight + 24)) + 'px'; } // clear of a long title
       function xKeep() { if (xOn) xRows.forEach(function (r) { if (r.el.classList.contains('cur')) { dpage.style.transition = 'none'; ui.vscroll(dpage, r.el, 250); void dpage.offsetWidth; dpage.style.transition = ''; } }); }
       function xDrop(r) { var i = xRows.indexOf(r); if (i >= 0) xRows.splice(i, 1); if (r.el.parentNode) r.el.parentNode.removeChild(r.el); xKeep(); }
       function xShow(r) { setX(true); ui.vscroll(dpage, r.el, 250); for (var k = 0; k < xRows.length; k++) xRows[k].el.classList.toggle('cur', xRows[k] === r); }
@@ -850,21 +973,24 @@
         c.onclick = function () { openReview(rv); };
         return c;
       }
-      function openReview(rv) {
+      function openReview(rv) { var t = el('div', '', rv.t); t.dir = 'auto'; openSheet({ a: rv.a, r: rv.r ? '★ ' + rv.r : '', d: rv.d, node: t }); }
+      // {a: title, r: mark, cls, d: at the end, node, more: [label, fn]}
+      function openSheet(rv) {
         if (rvOpen) return;
-        var m = el('div', 'rv-sheet'), box = el('div', 'rv-box'), hd = el('div', 'rv-h'), bodyW = el('div', 'rv-body'), txt = el('div', 'rv-text', rv.t), off = 0;
-        txt.dir = 'auto';
-        hd.appendChild(el('span', 'rva', rv.a || '-')); if (rv.r) hd.appendChild(el('span', 'rvr tab', '★ ' + rv.r)); if (rv.d) hd.appendChild(el('span', 'rvd tab', rv.d));
+        var m = el('div', 'rv-sheet'), box = el('div', 'rv-box'), hd = el('div', 'rv-h'), bodyW = el('div', 'rv-body'), txt = el('div', 'rv-text'), off = 0, mb = null;
+        txt.appendChild(rv.node);
+        hd.appendChild(el('span', 'rva', rv.a || '-')); if (rv.r) hd.appendChild(el('span', 'rvr tab ' + (rv.cls || ''), rv.r)); if (rv.d) hd.appendChild(el('span', 'rvd tab', rv.d));
         bodyW.appendChild(txt); box.appendChild(hd); box.appendChild(bodyW);
         var cb = ui.btn(N.t('close'), function () { closeReview(); }, 'primary');
-        cb.onnav = function (dir) {
+        if (rv.more) mb = ui.btn(rv.more[0], function () { closeReview(); rv.more[1](); }, '');
+        cb.onnav = function (dir, cur) {
           if (dir === 'up' || dir === 'down') {
             var mx = Math.max(0, txt.offsetHeight - bodyW.offsetHeight); off = Math.max(0, Math.min(mx, off + (dir === 'down' ? 200 : -200)));
             txt.style.transform = 'translateY(' + (-off) + 'px)'; return true;
           }
-          return true;
+          return mb ? (ui.step(dir) > 0 ? mb : cb) : true;
         };
-        var ft = el('div', 'rv-f'); ft.appendChild(cb); ft.appendChild(el('span', 'rv-hint', N.t('scrollHint'))); box.appendChild(ft);
+        var ft = el('div', 'rv-f'); ft.appendChild(cb); if (mb) { mb.onnav = cb.onnav; ft.appendChild(mb); } ft.appendChild(el('span', 'rv-hint', N.t('scrollHint'))); box.appendChild(ft);
         m.appendChild(box); root.appendChild(m); rvOpen = { el: m, prev: N.nav.cur };
         N.nav.pushScope(m); void m.offsetWidth; m.classList.add('show'); N.nav.focus(cb, true);
       }
@@ -920,20 +1046,22 @@
         if (d.reviews.length) { var rv = xRowAdd('rev', N.t('reviews'), 388); d.reviews.forEach(function (x) { xCard(rv, revCard(x), 520); }); }
         xRestore();
       }
-      buildEps(); buildQual();
+      buildEps(); buildQual(); paintAi();
       if (!params.autoplay) buildSimilar(); // else once the player is closed
       if (tmOn) N.tmdb.details(post).then(function (d) { if (!dead && d) paintTmdb(d); }).catch(function () {});
       current.onPlayerClosed = function () {
         var last = N.player.last;
         if (last && String(last.post_id) === String(post.id)) cw = { file_id: last.file_id, time: last.time, duration: last.duration };
         // the local record was updated while playing (also for episodes the backend can't track)
-        if (N.player.post && String(N.player.post.id) === String(post.id)) { pickStart(); playB.lastChild.textContent = playLabel(); }
+        if (N.player.post && String(N.player.post.id) === String(post.id)) { pickStart(); playB.lastChild.textContent = playLabel(); paintRm(); }
         if (!simDone) buildSimilar();
         if (epRow) { atEpisode(N.player.index); if (fromEps) { fromEps = false; openEps(); return; } } // on the episode just played (or the one autoplay moved to)
         var t = lastFocus && document.body.contains(lastFocus) && lastFocus.offsetWidth > 0 ? lastFocus : playB; N.nav.focus(t, true);
       };
       N.nav.focus(playB, true);
+      current.go = function () { playB.click(); }; // the PLAY key
       function autoplay() {
+        if (params.at) { pickStart(params.at); params.at = null; } // from a phone: this episode, at this second
         if (items.length) play(startIdx, true); else { N.toast(N.isLoggedIn() ? N.t('noStream') : N.t('playLogin'), 3500); if (!simDone) buildSimilar(); }
       }
       if (params.autoplay) {
@@ -944,11 +1072,11 @@
         if (dead) return;
         waiting = false; playB.classList.remove('wait');
         if (its && its.length) { items = its.slice(); items.sort(ui.epCmp); pickStart(); buildEps(); buildQual(); }
-        playB.lastChild.textContent = items.length ? playLabel() : N.t('play');
+        playB.lastChild.textContent = items.length ? playLabel() : N.t('play'); paintRm();
         if (autoPending) { autoPending = false; autoplay(); }
       });
     }
-    var current = { destroy: function () { dead = true; N.trailer.close(); clearTimeout(swT); if (current.closeRv) current.closeRv(); } };
+    var current = { play: function () { if (current.go) current.go(); }, destroy: function () { dead = true; N.trailer.close(); clearTimeout(swT); if (current.closeRv) current.closeRv(); if (current.aiOff) current.aiOff(); } };
     load();
     return current;
   };
@@ -1067,11 +1195,13 @@
     field.appendChild(qt); field.appendChild(ph); field.appendChild(caret); panel.appendChild(field);
     var mic = key(ui.icon('mic'), 'qmic', function () { hid.value = q; N.nav.focus(hid); }), micBelow = null;
     panel.appendChild(mic);
+    var phoneT = N.phone.button('qmic qphone'); if (phoneT) { panel.appendChild(phoneT); panel.classList.add('with-phone'); } // the code at once, beside the microphone
     var kb = el('div', 'kb ' + kbLang), grid = el('div', 'grid'), fn = el('div', 'fn');
     kb.appendChild(grid); kb.appendChild(fn); panel.appendChild(kb);
     panel.appendChild(el('div', 'kb-hint', N.t('kbHint')));
     var recent = key(N.t('recentSearch'), 'recent-search', openRecent);
-    panel.appendChild(recent);
+    var under = el('div', 'under'), phoneB = N.phone.button(), askB = key(ui.icon('spark'), 'recent-search ask-key', function () { N.go('ask', {}); }); askB.appendChild(el('span', '', N.t('aiAsk')));
+    under.appendChild(recent); under.appendChild(askB); if (phoneB) under.appendChild(phoneB); panel.appendChild(under);
     recent.style.display = recents().length ? '' : 'none';
     var sug = el('div', 'sug'), sugW = el('div', 'sug-w'), sugs = [], pool = null, inPool = {}, picking = null, listed = [], ranks = {}, hint = panel.querySelector('.kb-hint');
     sug.appendChild(sugW); panel.appendChild(sug);
@@ -1094,7 +1224,7 @@
     }
     function layout() {
       grid.innerHTML = ''; fn.innerHTML = ''; kb.className = 'kb ' + kbLang;
-      var L = KB[kbLang]; grid.style.width = (L.cols * 76) + 'px'; grid.dir = kbLang === 'fa' ? 'rtl' : 'ltr';
+      var L = KB[kbLang]; grid.style.width = (L.cols * 76) + 'px'; under.style.width = (L.cols * 76 - 8) + 'px'; grid.dir = kbLang === 'fa' ? 'rtl' : 'ltr';
       L.keys.forEach(function (c) { grid.appendChild(key(c, '', function () { type(c); })); });
       Array.prototype.forEach.call(grid.children, function (k, i) {
         k.onnav = function (dir) {
@@ -1115,7 +1245,7 @@
       Array.prototype.forEach.call(fn.children, function (k, i) {
         k.onnav = function (dir) {
           if (dir === 'up') return grid.children[Math.max(0, L.keys.length - L.cols + i)];
-          if (dir === 'down') return sugs[0] || (!q && recents().length ? recent : true);
+          if (dir === 'down') return sugs[0] || (!q && (recents().length ? recent : askB)) || true;
           return fn.children[i + (dir === 'right' ? 1 : -1)] || panelEdge(dir, k);
         };
       });
@@ -1135,8 +1265,10 @@
         // Top-row key nearest the mic, which sits at the inline end of the panel.
         return grid.children[(kbLang === 'fa') !== N.isRtl() ? 0 : KB[kbLang].cols - 1];
       }
+      if (phoneT && ui.step(dir) > 0) return phoneT;
       return panelEdge(dir, mic);
     };
+    if (phoneT) phoneT.onnav = function (dir) { return dir === 'down' ? mic.onnav(dir) : (dir === 'left' || dir === 'right') && ui.step(dir) < 0 ? mic : panelEdge(dir, phoneT); };
     panel.onnav = function (dir, cur) {
       if (dir === 'down') return true;
       return panelEdge(dir, cur);
@@ -1162,7 +1294,9 @@
       m.appendChild(key(N.t('clearK'), 'recent-choice', function () { N.store.del('recentSearches'); closeRecent(); recent.style.display = 'none'; N.nav.focus(fn.firstChild, true); }));
       root.appendChild(m); N.nav.pushScope(m); N.nav.focus(m.querySelector('.f'), true);
     }
-    recent.onnav = function (dir) { if (dir === 'up') return fn.firstChild; if (dir === 'down') return true; return panelEdge(dir, recent); };
+    recent.onnav = function (dir) { if (dir === 'up') return fn.firstChild; if (dir === 'down') return askB; return panelEdge(dir, recent); };
+    askB.onnav = function (dir) { if (dir === 'up') return recents().length ? recent : fn.firstChild; if (dir === 'down') return phoneB || true; return panelEdge(dir, askB); };
+    if (phoneB) phoneB.onnav = function (dir) { if (dir === 'up') return askB; if (dir === 'down') return true; return panelEdge(dir, phoneB); };
     /* Names under the keyboard: every known title with the typed letters anywhere in its name. Choosing one opens it. */
     function addName(p, c) {
       var t = c ? { english: c.t } : p.title || {}, id = c ? c.i : 'p' + p.id;
@@ -1213,10 +1347,16 @@
         }).slice(0, 12);
       }
       listed = hits;
+      // more than a name: what fits is found by asking. Below the names while it may still be one of them.
+      var words = q.trim().split(/\s+/).length;
+      if (N.ai.ready() && (words > 2 || (!hits.length && q.trim().length > 3))) hits = words > 2 && !(hits[0] && hits[0].r < 2) ? [{ ask: q.trim() }].concat(hits) : hits.concat({ ask: q.trim() });
       sugW.innerHTML = ''; sugs = hits.map(function (h) {
-        var b = el('button', 'key sug-i f fl'); b._name = h.name;
+        var b = el('button', 'key sug-i f fl'); b._name = h.name || '';
+        if (h.ask) { b.classList.add('sug-ask'); b.appendChild(ui.icon('spark')); b.appendChild(el('span', 'sug-n', N.t('aiAskFor').replace('%', h.ask))); b.onclick = function () { remember(); N.ai.ask(h.ask); N.go('ask', {}); }; }
+        else {
         b.appendChild(mark(h.name)); if (h.x.y) b.appendChild(el('span', 'sug-y tab', String(h.x.y)));
         b.onclick = function () { pick(h, b); };
+        }
         b.onnav = function (dir) {
           var i = sugs.indexOf(b);
           if (dir === 'up') return i ? sugs[i - 1] : fn.firstChild;
@@ -1226,7 +1366,7 @@
         sugW.appendChild(b); return b;
       });
       sugW.style.transform = '';
-      recent.style.display = !q && recents().length ? '' : 'none'; hint.style.display = q ? 'none' : '';
+      recent.style.display = recents().length ? '' : 'none'; under.style.display = hint.style.display = q ? 'none' : '';
       if (had >= 0) N.nav.focus(sugs.filter(function (b) { return b._name === old; })[0] || sugs[Math.min(had, sugs.length - 1)] || fn.firstChild);
     }
     function pick(h, b) {
@@ -1240,8 +1380,9 @@
       }, function () { if (!dead && picking === h) { picking = null; typed(); } });
     }
     function type(c) { if (q.length < 60) { q += c; changed(); } }
+    var toResults = false; // from the phone: the results are wanted, so the remote starts there
     function changed() {
-      seq++; picking = null; clearTimeout(swT); rg.classList.remove('sw');
+      seq++; toResults = false; picking = null; clearTimeout(swT); rg.classList.remove('sw');
       qt.textContent = q; ph.style.display = q ? 'none' : '';
       paintNames();
       clearTimeout(timer); timer = setTimeout(run, 400);
@@ -1315,6 +1456,7 @@
         for (var k = 0; k < rg.children.length && k < 12; k++) if (rg.children[k].card) ui.load(rg.children[k].card);
         rw.style.transition = 'none'; rw._ty = null; rw.style.transform = ''; void rw.offsetWidth; rw.style.transition = '';
         rg.classList.remove('sw');
+        if (toResults && shown.q && !N.nav.scopes.length && !N.rail.open) { toResults = false; N.nav.focus(resultCards[0]); return; }
         if (restoreIndex >= 0) instant(root, function () { N.nav.focus(resultCards[Math.min(restoreIndex, resultCards.length - 1)] || grid.firstChild); });
       }, 120);
     }
@@ -1345,6 +1487,13 @@
         });
       }).catch(function (e) { if (!dead && my === seq) popular(N.t('error') + '. ' + N.t('tryAgain'), my); });
     }
+    var phoneOff = N.phone.field({
+      id: 'search', label: N.t('phoneSearch'), action: N.t('phoneShow'), max: 60,
+      get: function () { return q; },
+      set: function (v) { if (recentMenu) closeRecent(); q = v.slice(0, 60); changed(); },
+      done: function () { clearTimeout(timer); toResults = true; run(); },
+      list: function () { return { q: q, posts: q && shown && shown.q ? shown.posts : [] }; }
+    });
     layout();
     qt.textContent = q; ph.style.display = q ? 'none' : '';
     if (restore && restore.posts) { show(restore.posts, restore.header, restore.msg, restore.idx); shown.q = restore.rq || ''; shown.page = restore.page || 1; shown.pages = restore.pages || 1; }
@@ -1353,7 +1502,7 @@
     N.nav.focus(restore && restore.name && sugs.filter(function (b) { return b._name === restore.name; })[0] || grid.firstChild);
     return {
       back: function () { if (recentMenu) { closeRecent(); return true; } return false; },
-      destroy: function () { if (recentMenu) closeRecent(); dead = true; clearTimeout(timer); clearTimeout(swT); sWin.off(); document.removeEventListener('keydown', onKeyDown); },
+      destroy: function () { phoneOff(); if (recentMenu) closeRecent(); dead = true; clearTimeout(timer); clearTimeout(swT); sWin.off(); document.removeEventListener('keydown', onKeyDown); },
       focusState: function () {
         return {
           q: q, kbLang: kbLang,
@@ -1602,7 +1751,7 @@
     function key(label, cls, f) { var k = el('button', 'key f fl' + (cls ? ' ' + cls : '')); if (typeof label === 'string') k.textContent = label; else k.appendChild(label); k.onclick = f; return k; }
     function layout() {
       grid.innerHTML = ''; fn.innerHTML = ''; kb.className = 'kb ' + lang;
-      var L = KB[lang]; grid.style.width = fn.style.width = (L.cols * 76) + 'px'; grid.dir = lang === 'fa' ? 'rtl' : 'ltr';
+      var L = KB[lang]; grid.style.width = fn.style.width = (L.cols * 76) + 'px'; if (phoneB) phoneB.style.width = (L.cols * 76 - 8) + 'px'; grid.dir = lang === 'fa' ? 'rtl' : 'ltr';
       L.keys.forEach(function (c) { grid.appendChild(key(c, '', function () { edit(name + (!name || / $/.test(name) ? c.toUpperCase() : c)); })); });
       fn.appendChild(key(N.t('space'), 'sp', function () { edit(name + ' '); }));
       fn.appendChild(key('⌫', '', function () { edit(Array.from(name).slice(0, -1).join('')); }));
@@ -1620,8 +1769,10 @@
     if (params.id) acts.appendChild(ui.btn(N.t('delProfile'), function () {
       N.confirm({ title: N.t('delProfileT').replace('%', function () { return p.name; }), body: N.t('delProfileB'), ok: N.t('delProfile'), danger: true, onOk: function () { P.remove(params.id); N.rail.build(); N.onBack(); } });
     }, 'danger'));
+    var phoneB = N.phone.button('alone'); if (phoneB) panel.appendChild(phoneB);
+    var phoneOff = N.phone.field({ id: 'name', label: N.t('profileName'), action: N.t('phoneDone'), max: 20, get: function () { return name; }, set: edit, done: function () { N.nav.focus(saveB, true); } });
     layout(); paint(); N.nav.focus(isNew ? grid.firstChild : saveB, true);
-    return { back: function () { return !!(N.nav.cur && N.nav.cur.onback && N.nav.cur.onback()); } };
+    return { destroy: phoneOff, back: function () { return !!(N.nav.cur && N.nav.cur.onback && N.nav.cur.onback()); } };
   };
 
   /* ================= Taste picker: choose at least three titles ================= */
@@ -1674,11 +1825,85 @@
     return { destroy: function () { dead = true; } };
   };
 
+  /* ================= Ask: titles from a description, with the viewer's own OpenAI key (ai.js) ================= */
+  S.ask = function (root, params, restore) {
+    var dead = false, q = '', cards = [], ws = [], drawn = null, cur = null, t = null, moved = false;
+    root.classList.add('ask'); N.stage.dim(0);
+    if (!N.ai.ready()) {
+      var w = el('div', 'center-msg'), go = ui.btn(N.t('aiAdd'), function () { N.go('ai', { section: 'ai' }, { replace: true }); }, 'primary');
+      w.appendChild(ui.icon('spark')); w.appendChild(el('div', 'm', N.t('aiNeedKey'))); w.appendChild(go); root.appendChild(w); N.nav.focus(go, true); return {};
+    }
+    var bar = el('button', 'askbar f fl'), bt = el('span', 'at'); bar.appendChild(ui.icon('spark')); bar.appendChild(bt); bar.appendChild(ui.icon('mic'));
+    var top = el('div', 'asktop'), phoneB = N.phone.button('qphone'), fresh = ui.btn(N.t('aiNew'), function () { N.ai.forget(); N.nav.focus(bar); }, ''); top.appendChild(bar); if (phoneB) top.appendChild(phoneB); top.appendChild(fresh); root.appendChild(top);
+    var hid = el('input'); hid.type = 'text'; hid.setAttribute('autocomplete', 'off'); hid.style.cssText = 'position:absolute;left:-2000px;top:0;width:10px;height:10px'; root.appendChild(hid);
+    var intro = el('div', 'askintro'); intro.appendChild(el('div', 'h-xl', N.t('aiTitle'))); intro.appendChild(el('div', 'msg', N.t('aiEg')));
+    var egs = N.t('aiExamples').split('|').map(function (x) { var b = ui.pill(x, function () { send(x); }, false); intro.appendChild(b); return b; }); root.appendChild(intro);
+    var bb = el('div', 'bb'), title = el('div', 'bb-title'), meta = el('div', ''), why = el('div', 'bb-plot why'); [title, meta, why].forEach(function (e) { bb.appendChild(e); }); root.appendChild(bb);
+    var row = el('div', 'hrow cur askrow'), hd = el('div', 'hrow-h'), track = el('div', 'track'), st = el('div', 'askst'); st.appendChild(el('i', 'ai-spin')); var stT = el('span', '', ''); st.appendChild(stT);
+    row.appendChild(hd); row.appendChild(track); root.appendChild(row); root.appendChild(st);
+    function chat() { return N.ai.last(); }
+    function paintBar() { bt.textContent = q || N.t(chat() ? 'aiMore' : 'aiPh'); bar.classList.toggle('typed', !!q); }
+    function send(x) { q = ''; hid.value = ''; N.ai.ask(x); }
+    bar.onclick = function () { hid.value = q; N.nav.focus(hid); };
+    hid.oninput = function () { q = hid.value.slice(0, 300); paintBar(); };
+    hid.onenter = function () { hid.blur(); N.nav.focus(bar, true); if (q.trim()) send(q); };
+    hid.onback = function () { hid.blur(); N.nav.focus(bar, true); return true; };
+    function show(p) {
+      cur = p; clearTimeout(t); t = setTimeout(function () {
+        if (dead || cur !== p) return; title.textContent = N.title(p); meta.innerHTML = ''; meta.appendChild(ui.meta(p)); why.textContent = p._why; bb.classList.add('on');
+        N.stage.show(p, {}); N.prefetch.focus(p);
+      }, 90);
+    }
+    function add(it) {
+      var p = Object.assign({}, it.p, { _why: it.w }), c = ui.card(p, 'poster', {}), i = cards.length;
+      c.onclick = function () { N.go('details', { id: p.id }); };
+      c.onlong = function () { ui.rateMenu(p, function () { var x = chat(); if (x) x.items = x.items.filter(function (y) { return !N.taste.hidden(y.p); }); N.rerender(); }); };
+      c.onfocus2 = function () { ui.slideTo(track, c._x); show(p); };
+      c.onnav = function (dir) {
+        if (dir === 'up') return bar; if (dir === 'down') return true;
+        var n = i + ui.step(dir); if (n < 0) { N.rail.enter(); return true; } return cards[n] || true;
+      };
+      track.appendChild(c); cards.push(c); ws.push(200); ui.layoutTrack(track, cards, ws); ui.load(c);
+    }
+    function paint() {
+      if (dead) return; var c = chat();
+      if (c !== drawn) { var lost = !N.nav.cur || row.contains(N.nav.cur) || intro.contains(N.nav.cur); drawn = c; moved = false; cards = []; ws = []; track.innerHTML = ''; track._s = null; track.style.transform = ''; cur = null; bb.classList.remove('on'); if (lost && !N.nav.scopes.length && !N.rail.open) N.nav.focus(bar, true); }
+      paintBar(); intro.hidden = !!c; intro.style.display = c ? 'none' : ''; fresh.style.display = c ? '' : 'none'; row.style.display = c ? '' : 'none';
+      if (!c) { st.style.display = 'none'; return; }
+      hd.textContent = c.q; hd.dir = 'auto';
+      while (cards.length < c.items.length) add(c.items[cards.length]);
+      st.style.display = c.state || c.error ? '' : 'none'; st.classList.toggle('low', cards.length > 0); st.classList.toggle('bad', !!c.error); stT.textContent = c.error || N.t(c.state === 'thinking' ? 'aiThinking' : 'aiLooking');
+      if (cards.length && !cur) show(cards[0]._post);
+      if (cards.length && !moved && N.nav.cur === bar && document.activeElement !== hid && !N.nav.scopes.length && !N.rail.open) { moved = true; N.nav.focus(cards[Math.min((restore && restore.idx) || 0, cards.length - 1)], true); }
+    }
+    function side(list, b) { return function (dir) {
+      var on = list().filter(function (x) { return x && x.offsetWidth; });
+      if (dir === 'down') return chat() ? cards[0] || true : egs[0];
+      if (dir === 'up') return true;
+      var n = on.indexOf(b) + ui.step(dir); if (n < 0) { N.rail.enter(); return true; } return on[n] || true;
+    }; }
+    [bar, phoneB, fresh].forEach(function (b) { if (b) b.onnav = side(function () { return [bar, phoneB, fresh]; }, b); });
+    egs.forEach(function (b, i) { b.onnav = function (dir) { if (dir === 'up') return i ? egs[i - 1] : bar; if (dir === 'down') return egs[i + 1] || true; if (ui.step(dir) < 0) N.rail.enter(); return true; }; });
+    var phoneOff = N.phone.field({ id: 'ask', label: N.t('aiAsk'), action: N.t('aiSend'), max: 300, get: function () { return q; }, set: function (v) { q = v; paintBar(); }, done: function () { send(q); },
+      list: function () { var c = chat(); return { q: c ? c.q : '', posts: c ? c.items.map(function (i) { return Object.assign({}, i.p, { _why: i.w }); }) : [] }; } });
+    N.nav.focus(bar, true); N.ai.on(paint); paint();
+    return {
+      destroy: function () { dead = true; clearTimeout(t); N.ai.off(paint); phoneOff(); N.stage.cancel(); },
+      focusState: function () { return { idx: Math.max(0, cards.indexOf(N.nav.cur)) }; }
+    };
+  };
+
   /* ================= Settings ================= */
   S.settings = function (root, params, restore) {
-    var dead = false, sec = (restore && restore.sec) || (params && params.section) || 'account', swT = null, paneOff = null, secs = ['account', 'language', 'playback', 'display', 'taste', 'tmdb', 'about'];
+    return sections(root, params, restore, 'settings', ['account'].concat(N.phone.can() ? ['phone'] : [], ['language', 'playback', 'display', 'taste', 'tmdb', 'about']));
+  };
+  /* ================= AI: everything OpenAI does for the profile in use (ai.js) ================= */
+  S.ai = function (root, params, restore) { return sections(root, params, restore, 'aiTitleP', ['aiKnows', 'aiWords', 'aiPicks', 'taste', 'ai'], N.ai.ready() || N.ai.about() ? 'aiKnows' : 'ai'); };
+  // a list of sections on the left, and the chosen one beside it
+  function sections(root, params, restore, title, secs, first) {
+    var dead = false, sec = (restore && restore.sec) || (params && params.section) || first || secs[0], swT = null, paneOff = null;
     root.classList.add('set'); N.stage.dim(0.72);
-    root.appendChild(el('div', 'h-xl t', N.t('settings')));
+    root.appendChild(el('div', 'h-xl t', N.t(title)));
     var list = el('div', 'slist'), pane = el('div', 'spane'); root.appendChild(list); root.appendChild(pane);
     var rows = {};
     function fmtExpire(v) {
@@ -1710,6 +1935,10 @@
       N.choose({ title: N.t('hiddenThings'), body: N.t(all.length ? 'hiddenBody' : 'hiddenNone'), items: items });
     }
     var builders = {
+      phone: function (p) {
+        p.appendChild(el('div', 'note', N.t('phoneBody'))); p.appendChild(action(N.t('phoneCode'), N.phone.show));
+        p.appendChild(el('div', 'note', N.t('syncBody'))); p.appendChild(action(N.t('syncNow'), N.phone.sync));
+      },
       account: function (p) {
         var u = N.session && N.session.user;
         p.appendChild(info(N.t('account'), u ? (u.user_name || u.user_email || 'user') : N.t('guestAcc')));
@@ -1735,14 +1964,14 @@
           function () { return N.store.get('sub', 'off'); }, function (v) { N.store.set('sub', v); }));
         var sample = el('div', 'subsample', N.t('sample')); sample.style.fontSize = N.store.get('subSize', 46) + 'px'; sample.style.color = N.player.subColor();
         function recolor() { sample.style.color = N.player.subColor(); }
-        p.appendChild(opt(N.t('subSize'), [{ v: 38, label: N.t('small') }, { v: 46, label: N.t('medium') }, { v: 54, label: N.t('large') }],
+        p.appendChild(opt(N.t('subSize'), N.player.subSizes(),
           function () { return N.store.get('subSize', 46); }, function (v) { N.store.set('subSize', v); sample.style.fontSize = v + 'px'; }));
         p.appendChild(opt(N.t('subColor'), N.player.subColors(),
           function () { return N.store.get('subColor', '#ffffff'); }, function (v) { N.store.set('subColor', v); recolor(); }));
         p.appendChild(opt(N.t('subBright'), N.player.subDims(),
           N.player.subDimGet, function (v) { N.store.set('subDim', v); recolor(); }, true));
         p.appendChild(sample);
-        p.appendChild(info(N.t('qPref'), N.t('maxQ')));
+        p.appendChild(opt(N.t('qPref'), N.player.startQualities(), N.player.startQuality, function (v) { N.store.set('startQuality', v); }));
         p.appendChild(opt(N.t('autoplay'), onOff, function () { return N.store.get('autoplay', true); }, function (v) { N.store.set('autoplay', v); }));
       },
       display: function (p) {
@@ -1771,8 +2000,82 @@
         p.appendChild(info(N.t('tmdb'), N.tmdb.mock() ? N.t('tmdbMock') : (N.tmdb.token() ? N.t('tmdbOn') : N.t('tmdbOff'))));
         if (N.tmdb.enabled()) p.appendChild(el('div', 'note', N.t('tmdbCredit')));
       },
-      tmdb: tmdbPane
+      aiKnows: knowsPane, aiWords: wordsPane, aiPicks: picksPane, ai: aiPane, tmdb: tmdbPane
     };
+    function when(t) { try { return new Date(t).toLocaleDateString(N.lang === 'fa' ? 'fa-IR' : 'en-US', { month: 'long', day: 'numeric' }); } catch (e) { return ''; } }
+    // What the choices of this profile say. What the viewer wrote has no part in it.
+    function knowsPane(p) {
+      var gone = false, b = action('', function () { if (!N.ai.thinking('know')) N.ai.learn().catch(function (e) { if (!gone && e.kind !== 'gone') N.toast(N.ai.say(e), 6000); }); }), box = el('div', 'ai-know');
+      p.appendChild(b); p.appendChild(box); b.appendChild(el('div', 'v', ''));
+      function paint() {
+        var k = N.ai.about(), busy = N.ai.thinking('know'); box.innerHTML = '';
+        b.firstChild.textContent = N.t(busy ? 'aiReading' : k ? 'aiKnowNew' : 'aiKnowGet'); b.lastChild.textContent = k && !busy ? when(k.t) : '';
+        function line(cls, x) { var e = el('div', cls, x); e.dir = 'auto'; box.appendChild(e); }
+        function points(h, l) { if (!l.length) return; line('h', N.t(h)); l.forEach(function (x) { line('li', x); }); }
+        if (!k) { line('p', N.t('aiKnowBody')); return; }
+        line('head', k.head); line('p', k.sum); points('aiLikes', k.likes); points('aiAvoids', k.avoids); if (k.odd) { line('h', N.t('aiOdd')); line('p', k.odd); }
+      }
+      // longer than the screen: Down reads on
+      var off = 0; b.onnav = function (dir) {
+        if (dir !== 'up' && dir !== 'down') return false;
+        var mx = Math.max(0, p.offsetHeight - 820); off = Math.max(0, Math.min(mx, off + (dir === 'down' ? 220 : -220))); box.style.transform = 'translateY(' + -off + 'px)'; box.style.transition = 'transform 200ms'; b.style.opacity = off ? 0.25 : 1; return true;
+      };
+      N.ai.on(paint); paint(); return function () { gone = true; N.ai.off(paint); };
+    }
+    // The viewer's own words: a hint for the answers, beside what was rated and watched.
+    function wordsPane(p) {
+      var buf = N.ai.words(), show = el('div', 'ai-words'), hid = el('input'), gone = false; show.dir = 'auto';
+      hid.type = 'text'; hid.setAttribute('autocomplete', 'off'); hid.style.cssText = 'position:absolute;left:-2000px;top:0;width:10px;height:10px';
+      function paint() { show.textContent = buf || N.t('aiWordsPh'); show.classList.toggle('empty', !buf); if (delB) delB.style.display = N.ai.words() ? '' : 'none'; }
+      function set(v) { buf = String(v || '').slice(0, 600); paint(); }
+      function save() { N.ai.setWords(buf); buf = N.ai.words(); paint(); N.toast(N.t('aiWordsSaved')); }
+      var delB = null; p.appendChild(show); if (N.phone.can()) p.appendChild(action(N.t('aiWordsPhone'), N.phone.show));
+      var kbd = action(N.t('aiWordsType'), function () { hid.value = buf; N.nav.focus(hid); }); p.appendChild(kbd);
+      delB = action(N.t('aiWordsClear'), function () { set(''); N.nav.focus(kbd, true); N.ai.setWords(''); paint(); }, true); p.appendChild(delB);
+      p.appendChild(el('div', 'note', N.t('aiWordsBody'))); p.appendChild(hid);
+      hid.oninput = function () { set(hid.value); };
+      hid.onenter = function () { hid.blur(); N.nav.focus(kbd, true); save(); };
+      hid.onback = function () { hid.blur(); N.nav.focus(kbd, true); if (!gone) set(N.ai.words()); return true; };
+      var phoneOff = N.phone.field({ id: 'me', label: N.t('aiWords'), action: N.t('aiWordsSave'), max: 600, get: function () { return buf; }, set: set, done: save });
+      // other words may arrive with a sync; what is being written here stays
+      var was = buf; function came() { var now = N.ai.words(); if (now !== was) { if (buf === was) buf = now; was = now; } paint(); }
+      N.ai.on(came); paint(); return function () { gone = true; N.ai.off(came); phoneOff(); };
+    }
+    function picksPane(p) {
+      p.appendChild(action(N.t('aiAsk'), function () { N.go('ask', {}); }));
+      var b = action('', function () { if (!N.ai.busy) N.ai.refresh().catch(function (e) { if (e.kind !== 'gone') N.toast(N.ai.say(e), 6000); }); }), box = el('div', ''); b.appendChild(el('div', 'v', '')); p.appendChild(b); p.appendChild(box);
+      function paint() {
+        var x = N.ai.picks(), held = box.contains(N.nav.cur); if (held) N.nav.focus(b, true); box.innerHTML = '';
+        b.firstChild.textContent = N.t(N.ai.busy ? 'aiThinking' : x ? 'aiRefresh' : 'aiGet'); b.lastChild.textContent = x && !N.ai.busy ? when(x.t) : '';
+        box.appendChild(el('div', 'note', x ? x.about : N.t('aiAbout')));
+        (x ? x.items.slice(0, 6) : []).forEach(function (i) { var r = action('', function () { N.go('details', { id: i.p.id }); }), t = el('div', 'pk2'); r.className += ' pkr'; t.appendChild(el('b', '', N.title(i.p))); t.appendChild(el('span', '', i.w)); r.replaceChild(t, r.firstChild); box.appendChild(r); });
+      }
+      N.ai.on(paint); paint(); return function () { N.ai.off(paint); };
+    }
+    // The OpenAI key: pasted on the phone (it arrives locked), or typed with the TV's own keyboard. It is never shown again.
+    function aiPane(p) {
+      var buf = '', busy = false, gone = false, has = N.ai.ready(), st = info(N.t('status'), ''), stV = st.lastChild;
+      function say(t, cls) { stV.textContent = t; stV.className = 'v' + (cls ? ' ' + cls : ''); }
+      say(N.t(has ? 'aiOn' : 'tmdbOff'), has ? 'ok' : ''); p.appendChild(st);
+      var hid = el('input'); hid.type = 'password'; hid.setAttribute('autocomplete', 'off'); hid.setAttribute('spellcheck', 'false'); hid.style.cssText = 'position:absolute;left:-2000px;top:0;width:10px;height:10px';
+      if (N.phone.can()) p.appendChild(action(N.t(has ? 'aiPhoneNew' : 'aiPhone'), N.phone.show));
+      var kbd = action(N.t('aiType'), function () { hid.value = ''; N.nav.focus(hid); }); p.appendChild(kbd);
+      if (has) {
+        p.appendChild(opt(N.t('aiTaste'), onOff, N.ai.taste, function (v) { N.store.set('aiTaste', v); }));
+        p.appendChild(action(N.t('tmdbRemove'), function () { N.confirm({ title: N.t('aiRemoveTitle'), body: N.t('aiRemoveBody'), ok: N.t('tmdbRemove'), danger: true, onOk: function () { N.ai.remove(); N.toast(N.t('aiRemoved')); N.rerender(); } }); }, true));
+      }
+      p.appendChild(el('div', 'note', N.t(has ? 'aiSent' : 'aiHelp'))); p.appendChild(hid);
+      hid.oninput = function () { buf = clean(hid.value); };
+      hid.onenter = function () { hid.blur(); hid.value = ''; N.nav.focus(kbd, true); if (buf) save(); };
+      hid.onback = function () { hid.blur(); hid.value = buf = ''; N.nav.focus(kbd, true); return true; };
+      function clean(t) { return String(t || '').replace(/\s+/g, '').slice(0, 400); }
+      function save() {
+        if (busy) return; var k = buf; buf = ''; busy = true; say(N.t('aiChecking'));
+        N.ai.save(k).then(function () { N.toast(N.t('aiSaved'), 4000); if (!gone) N.rerender(); }, function (e) { busy = false; if (!gone) say(N.ai.say(e), 'bad'); });
+      }
+      var phoneOff = N.phone.field({ id: 'ai', label: N.t('aiKey'), action: N.t('aiSave'), max: 400, secret: true, get: function () { return buf; }, set: function (v) { buf = clean(v); }, done: save });
+      return function () { gone = true; buf = ''; phoneOff(); };
+    }
     // TMDB credential entry. A v3 API Key is 32 hex chars, so a 16-key pad covers it; the long v4 token comes in through the IME or a paste.
     function tmdbPane(p) {
       var HEX = '0123456789abcdef', LEN = 32, buf = '', state = '', busy = false, gone = false;
@@ -1794,6 +2097,7 @@
       fnRow.appendChild(key('⌫', 'fnk', function () { edit(buf.slice(0, -1)); }));
       fnRow.appendChild(key(N.t('clearK'), 'fnk', function () { edit(''); }));
       fnRow.appendChild(kbdK); pad.appendChild(fnRow);
+      var phoneB = N.phone.button('fnk'), phoneRow = el('div', 'row fn'); if (phoneB) { phoneRow.appendChild(phoneB); pad.appendChild(phoneRow); }
       var qr = el('div', 'tk-qr'), tile = el('div', 'tile');
       try { var q = qrcode(0, 'M'); q.addData('https://www.themoviedb.org/settings/api'); q.make(); tile.innerHTML = q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); } catch (e) {}
       qr.appendChild(tile); qr.appendChild(el('div', 'cap', N.t('tmdbScan'))); body.appendChild(qr);
@@ -1891,8 +2195,9 @@
         if (t) { edit(t); N.nav.focus(acts.firstChild, true); }
       }
       N.nav.pushHandler(onKey); document.addEventListener('paste', onPaste);
+      var phoneOff = N.phone.field({ id: 'key', label: N.t('tmdb'), action: N.t('tmdbConnect'), max: 512, secret: true, get: function () { return buf; }, set: function (v) { edit(clean(v)); }, done: connect });
       paint(); paintActs();
-      return function () { gone = true; N.nav.popHandler(onKey); document.removeEventListener('paste', onPaste); };
+      return function () { gone = true; phoneOff(); N.nav.popHandler(onKey); document.removeEventListener('paste', onPaste); };
     }
     function paintPane(s) {
       if (paneOff) { paneOff(); paneOff = null; }

@@ -98,7 +98,7 @@ html[dir=rtl] .rail-panel{background:linear-gradient(to left,rgba(7,8,11,.97) 0,
 .rail-brand{position:absolute;top:44px;left:0;width:120px;height:72px;display:flex;align-items:center;justify-content:center;color:var(--accent)}
 html[dir=rtl] .rail-brand{left:auto;right:0}
 .rail-brand .mark{height:100px;width:100px;object-fit:contain;display:block}
-.rail-pill{position:absolute;top:0;left:20px;width:300px;height:64px;border-radius:32px;background:#fff;opacity:0;transform:translateY(288px);transition:transform 200ms var(--e-out),opacity 200ms var(--e-out);will-change:transform}
+.rail-pill{position:absolute;top:0;left:20px;width:300px;height:64px;border-radius:32px;background:#fff;opacity:0;transform:translateY(252px);transition:transform 200ms var(--e-out),opacity 200ms var(--e-out);will-change:transform}
 html[dir=rtl] .rail-pill{left:auto;right:20px}
 #rail.open .rail-scrim{opacity:.45}
 #rail.open .rail-panel{opacity:1;transform:none}
@@ -399,6 +399,15 @@ html[dir=rtl] .qfield{left:auto;right:0}
 .search .qmic{position:absolute;top:100px;right:0;margin:0;border-radius:50%}
 html[dir=rtl] .search .qmic{right:auto;left:0}
 .search .qmic .ico{font-size:30px}
+/* the phone sits beside the microphone */
+.search .with-phone .qfield{width:460px}
+.search .with-phone .qfield .ph-t{font-size:30px}
+.search .with-phone .qmic{right:76px}
+html[dir=rtl] .search .with-phone .qmic{right:auto;left:76px}
+.search .with-phone .qphone{right:0;width:68px;height:68px}
+html[dir=rtl] .search .with-phone .qphone{right:auto;left:0}
+.search .qphone .ico,html[dir=rtl] .search .qphone .ico{margin:0}
+.search .qphone span{display:none}
 .kb{position:absolute;top:210px;left:0;width:620px}
 .kb .grid{display:flex;flex-wrap:wrap}
 .key{width:68px;height:68px;border-radius:12px;background:var(--surface);display:flex;align-items:center;justify-content:center;font-size:var(--t-body-l);font-weight:500;margin:0 8px 8px 0;transition:transform 1ms}
@@ -484,10 +493,10 @@ html[lang=fa] .person-bio{line-height:1.7}
 html[dir=rtl] .set .slist{left:auto;right:var(--start)}
 .set .h-xl.t{position:absolute;top:70px;left:var(--start);margin:0}
 html[dir=rtl] .set .h-xl.t{left:auto;right:var(--start)}
-.srow{display:flex;align-items:center;height:80px;padding-left:28px;padding-right:28px;border-radius:var(--r-tile);font-size:var(--t-body-l);font-weight:500;color:var(--text-2);margin-bottom:8px}
+.srow{display:flex;align-items:center;height:72px;padding-left:28px;padding-right:28px;border-radius:var(--r-tile);font-size:var(--t-body-l);font-weight:500;color:var(--text-2);margin-bottom:8px}
 html[dir=rtl] .srow{padding-right:28px;padding-left:28px}
 .srow.cur{color:var(--text-1);font-weight:700}
-.srow.cur::after{content:"";position:absolute;left:0;top:20px;width:5px;height:40px;border-radius:3px;background:var(--accent)}
+.srow.cur::after{content:"";position:absolute;left:0;top:16px;width:5px;height:40px;border-radius:3px;background:var(--accent)}
 html[dir=rtl] .srow.cur::after{left:auto;right:0}
 .srow.focus.cur::after{background:var(--focus-ink)}
 .spane{position:absolute;top:200px;left:760px;width:1000px;transition:opacity 220ms var(--e-out)}
@@ -512,6 +521,8 @@ html[dir=rtl] .orow.sm{padding-right:28px;padding-left:28px}
 .orow.danger{color:var(--danger)}
 .subsample{height:120px;border-radius:var(--r-tile);background:#000;display:flex;align-items:center;justify-content:center;margin-bottom:12px;font-weight:500;text-shadow:0 0 4px #000,0 2px 6px #000;line-height:1.5}
 .set .note{font-size:var(--t-cap);color:var(--text-2);margin-top:12px}
+.spane .note + .orow{margin-top:14px}
+.spane .orow + .note{margin-top:24px}
 .orow .v.ok{color:var(--good)}
 .orow .v.bad{color:var(--danger)}
 .orow .v .tail{margin:0 .3em}
@@ -751,7 +762,7 @@ html[dir=rtl] .rv-hint{margin-left:0;margin-right:28px}
 .ri{width:120px}
 #rail.open .ri{width:320px}
 .key{flex:none}
-.search .kb-hint{top:930px}
+.search .kb-hint{top:1002px}
 .modal,.rv-sheet{visibility:hidden}
 .modal.show,.rv-sheet.show{visibility:visible}
 
@@ -802,8 +813,41 @@ html[dir=rtl] .pview .btn{right:auto;left:80px}
 #player-menu .pm-h{font-size:var(--t-cap);color:var(--text-2);margin:32px 52px 12px}
 #player-menu .pm-body{position:absolute;top:240px;bottom:0;left:0;right:0;overflow:hidden}
 
-/* Recent searches sit below either keyboard, outside the result grid. */
-.recent-search{position:absolute;top:780px;left:0;width:100%;height:64px;font-size:26px;display:flex}
+/* Recent searches and the phone sit below either keyboard, outside the result grid. */
+.search .under{position:absolute;top:772px;left:0}
+html[dir=rtl] .search .under{left:auto;right:0}
+.recent-search,.phone-key:not(.qphone){width:100%;height:64px;margin:0 0 12px;font-size:26px;display:flex}
+.phone-key .ico{font-size:32px;margin-right:14px}
+html[dir=rtl] .phone-key .ico{margin-right:0;margin-left:14px}
+.phone-key.on .ico{color:var(--good)}
+.phone-key.on.focus .ico{color:#1f7a50}
+.tk-pad .phone-key.fnk{height:68px;margin:0}
+.phone-key.alone{position:absolute;top:772px;left:0}
+html[dir=rtl] .phone-key.alone{left:auto;right:0}
+/* the code for the phone */
+.phone-m{background:rgba(4,5,8,.82)}
+.phone-m .box{width:1240px;padding:56px;display:flex;align-items:center;background:#12151d;box-shadow:0 40px 120px rgba(0,0,0,.6)}
+.phone-m .tile{position:relative;flex:none;width:420px;height:420px;padding:32px;border-radius:var(--r-sheet);background:#fff}
+.phone-m .code{width:356px;height:356px;opacity:0;transition:opacity 260ms var(--e-out)}
+.phone-m .code svg{display:block;width:356px;height:356px}
+.phone-m.ready .code{opacity:1}
+.phone-m.ok .code{opacity:.06}
+.phone-m .tick{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;color:#1f7a50;opacity:0;transform:scale(.8);transition:opacity 260ms var(--e-out),transform 320ms var(--e-emph)}
+.phone-m .tick .ico{font-size:200px;stroke-width:1.8}
+.phone-m.ok .tick{opacity:1;transform:none}
+.phone-m .side{flex:1;min-width:0;margin-left:64px}
+html[dir=rtl] .phone-m .side{margin-left:0;margin-right:64px}
+.phone-m .mt{font-size:48px;line-height:1.25;margin-bottom:16px}
+.phone-m .mb{font-size:var(--t-body-l);line-height:1.5;margin-bottom:24px;color:var(--text-1)}
+.phone-m .or{font-size:var(--t-cap);line-height:1.45;color:var(--text-2)}
+.phone-m .addr{min-height:44px;margin-top:8px;font-size:32px;font-weight:600;line-height:44px;letter-spacing:.01em}
+html[dir=rtl] .phone-m .addr{text-align:right}
+.phone-m .st{display:flex;align-items:center;margin:20px 0 28px;font-size:var(--t-cap);color:var(--text-2)}
+.phone-m .st i{flex:none;width:12px;height:12px;border-radius:50%;margin-right:14px;background:var(--accent);animation:pulse2 1.1s ease-in-out infinite alternate}
+html[dir=rtl] .phone-m .st i{margin-right:0;margin-left:14px}
+.phone-m.ok .st{color:var(--text-1)}
+.phone-m.ok .st i{background:var(--good);animation:none;opacity:1}
+.phone-m.bad .st i{background:#ffb454;animation:none;opacity:1}
 .recent-menu{position:absolute;top:180px;left:var(--start);width:620px;padding:24px;background:#18202c;border-radius:16px;z-index:20;box-shadow:0 12px 50px #000a}
 html[dir=rtl] .recent-menu{left:auto;right:var(--start)}
 .recent-title{font-size:30px;font-weight:700;margin-bottom:16px}
@@ -839,6 +883,14 @@ html[dir=rtl] .taste .pk{right:auto;left:10px}
 .modal .choices .btn{display:flex;width:100%;margin:0 0 12px;justify-content:center}
 html[dir=rtl] .modal .choices .btn{margin:0 0 12px}
 .modal .choices .btn+.btn,html[dir=rtl] .modal .choices .btn+.btn{margin:0 0 12px}
+/* what do you think of it: three big choices next to each other */
+.modal.rate .box{width:880px}
+.modal.rate .choices{display:flex;flex-wrap:wrap;justify-content:space-between}
+.modal.rate .choices .btn.rt{flex-direction:column;width:248px;height:208px;margin:0 0 28px;padding:0 12px;border-radius:var(--r-sheet)}
+.modal.rate .rt .ico,html[dir=rtl] .modal.rate .rt .ico{margin:0 0 18px;font-size:68px}
+.modal.rate .rt.on .ico{fill:currentColor}
+.modal.rate .rt.on:not(.focus){background:var(--accent);color:var(--accent-ink)}
+.modal.rate .rt.on.focus{color:var(--accent-2)}
 
 /* names that contain the typed letters, under the keyboard */
 .search .sug{position:absolute;top:772px;left:0;width:620px;height:260px;overflow:hidden}
@@ -896,3 +948,87 @@ html[dir=rtl] .pedit .col{margin-right:0;margin-left:20px}
 .pedit .col.cur{box-shadow:0 0 0 5px var(--bg-0),0 0 0 9px rgba(255,255,255,.55)}
 .pedit .col.focus{box-shadow:0 0 0 5px var(--bg-0),0 0 0 10px #fff;transform:scale(1.08)}
 .who-acts{display:flex}
+
+/* ---------- suggestions from OpenAI: the button in its row on Home, and the Ask page ---------- */
+.ai-card{overflow:visible;background:radial-gradient(120% 70% at 50% 18%,#5a1a24 0,#25141c 48%,var(--surface) 100%)}
+.ai-art{position:absolute;top:0;right:0;bottom:0;left:0}
+.ai-art img{position:absolute;left:50px;top:26px;width:100px;height:150px;border-radius:8px;object-fit:cover;opacity:0;box-shadow:0 8px 20px rgba(0,0,0,.5);transition:opacity 240ms var(--e-out)}
+.ai-art img.in{opacity:1}
+.ai-art img:nth-child(1){z-index:2}
+.ai-art img:nth-child(2){transform:translate(-32px,12px) rotate(-10deg) scale(.9)}
+.ai-art img:nth-child(3){transform:translate(32px,12px) rotate(10deg) scale(.9)}
+.ai-b{position:absolute;right:0;bottom:0;left:0;height:150px;z-index:3;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding:0 12px 22px;border-radius:0 0 var(--r-card) var(--r-card);text-align:center;font-size:var(--t-cap);font-weight:700;line-height:1.3;background:linear-gradient(to top,rgba(14,16,22,.96) 34%,rgba(14,16,22,0))}
+.ai-b .ico,.ai-b .ai-spin{flex:none}
+.ai-b .ico{box-sizing:border-box;width:60px;height:60px;padding:13px;margin-bottom:14px;border-radius:50%;background:var(--accent);color:#fff;font-size:34px;box-shadow:0 6px 18px rgba(0,0,0,.45)}
+.ai-spin{display:none;width:48px;height:48px;border-radius:50%;border:5px solid rgba(255,255,255,.15);border-top-color:var(--accent);animation:spin 900ms linear infinite}
+.ai-b .ai-spin{box-sizing:border-box;width:60px;height:60px;margin:0 0 14px;background:rgba(14,16,22,.8)}
+.ai-card.busy .ico{display:none}
+.ai-card.busy .ai-spin{display:block}
+.bb-plot.why{color:var(--text-1)}
+.ask-key .ico{font-size:30px;margin-right:14px;color:var(--accent)}
+html[dir=rtl] .ask-key .ico{margin-right:0;margin-left:14px}
+.sug-ask .ico{flex:none;font-size:26px;margin-right:12px;color:var(--accent)}
+html[dir=rtl] .sug-ask .ico{margin-right:0;margin-left:12px}
+.ask-key.focus .ico,.sug-ask.focus .ico{color:inherit}
+.asktop{position:absolute;top:60px;left:var(--start);width:1640px;height:88px;display:flex;align-items:center}
+html[dir=rtl] .asktop{left:auto;right:var(--start)}
+.askbar{flex:none;width:1080px;height:88px;padding:0 32px;border-radius:44px;background:rgba(255,255,255,.1);display:flex;align-items:center;font-size:var(--t-m);color:var(--text-2)}
+.askbar.typed{color:var(--text-1)}
+.askbar .ico{flex:none;font-size:36px;color:var(--accent)}
+.askbar .ico:last-child{color:inherit}
+.askbar .at{flex:1;min-width:0;margin:0 22px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-align:left;unicode-bidi:plaintext}
+html[dir=rtl] .askbar .at{text-align:right}
+.asktop .phone-key.qphone{flex:none;width:88px;height:88px;margin:0 0 0 16px;border-radius:50%}
+html[dir=rtl] .asktop .phone-key.qphone{margin:0 16px 0 0}
+.asktop .btn{margin-left:16px}
+html[dir=rtl] .asktop .btn{margin-left:0;margin-right:16px}
+.askintro{position:absolute;top:290px;left:var(--start);width:1400px;display:flex;flex-direction:column;align-items:flex-start}
+html[dir=rtl] .askintro{left:auto;right:var(--start)}
+.askintro .msg{margin:32px 0 20px}
+.askintro .pill{height:68px;margin-bottom:16px}
+.ask .bb{top:180px;height:410px;opacity:0;transition:opacity 200ms var(--e-out)}
+.ask .bb.on{opacity:1}
+.askrow{position:absolute;top:640px;left:0;width:1920px}
+.askrow .hrow-h{max-width:1400px;overflow:hidden;text-overflow:ellipsis}
+.askst{position:absolute;top:760px;left:var(--start);display:flex;align-items:center;font-size:var(--t-body-l);color:var(--text-2)}
+.askst .ai-spin{display:block;margin-right:24px}
+.askst.bad .ai-spin{display:none}
+.askst.low{top:648px;left:auto;right:96px;font-size:var(--t-cap)}
+.askst.low .ai-spin{width:28px;height:28px;border-width:4px;margin-right:16px}
+html[dir=rtl] .askst{left:auto;right:var(--start)}
+html[dir=rtl] .askst .ai-spin{margin-right:0;margin-left:24px}
+html[dir=rtl] .askst.low{right:auto;left:96px}
+.asktop .qphone .ico,html[dir=rtl] .asktop .qphone .ico{margin:0;font-size:36px}
+.asktop .qphone span{display:none}
+
+/* ---------- "Will I like it?" on a title's page, and the AI page ---------- */
+.det .d-plot.less{-webkit-line-clamp:2}
+.d-ai{display:flex;align-items:center;margin-top:18px;max-width:860px;font-size:var(--t-body);line-height:1.45;color:var(--text-1)}
+.d-ai[hidden]{display:none}
+.d-ai .t{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.d-ai b{flex:none;margin-right:20px;padding:6px 18px;border-radius:12px;font-size:var(--t-l);line-height:1.3;color:#fff;background:#8a6d1f}
+html[dir=rtl] .d-ai b{margin-right:0;margin-left:20px}
+.d-ai b.shi,.rv-h .rvr.shi{background:#1c8a50}
+.d-ai b.smid,.rv-h .rvr.smid{background:#8a6d1f}
+.d-ai b.slo,.rv-h .rvr.slo{background:var(--surface-2)}
+.d-ai .ai-spin{flex:none;width:28px;height:28px;border-width:4px;margin-right:16px}
+html[dir=rtl] .d-ai .ai-spin{margin-right:0;margin-left:16px}
+.d-ai.busy .ai-spin{display:block}
+.ai-say .h,.ai-know .h{margin-top:24px;font-size:var(--t-cap);font-weight:700;color:var(--text-1)}
+.ai-say .h:first-child{margin-top:0}
+.ai-say .p{margin-top:4px}
+.ai-say .p:not(.h)+.p{margin-top:20px;font-size:var(--t-cap)}
+.rv-f .btn+.btn{margin-left:16px}
+html[dir=rtl] .rv-f .btn+.btn{margin-left:0;margin-right:16px}
+.ai-know{margin-top:28px;padding:0 32px;font-size:var(--t-body);line-height:1.55;color:var(--text-2)}
+.ai-know .head{margin-bottom:10px;font-size:var(--t-l);font-weight:700;line-height:1.35;color:var(--text-1)}
+.ai-know .li{position:relative;margin-top:6px;padding-left:28px;padding-right:0}
+html[dir=rtl] .ai-know .li{padding-left:0;padding-right:28px}
+.ai-know .li::before{content:"";position:absolute;left:4px;top:.65em;width:9px;height:9px;border-radius:50%;background:var(--accent)}
+html[dir=rtl] .ai-know .li::before{left:auto;right:4px}
+.ai-words{min-height:150px;margin-bottom:20px;padding:26px 32px;border-radius:var(--r-tile);background:var(--surface);font-size:var(--t-body-l);line-height:1.5}
+.ai-words.empty{color:var(--text-3)}
+.orow.pkr{height:96px}
+.pk2{display:flex;flex-direction:column;min-width:0;line-height:1.35}
+.pk2 b,.pk2 span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk2 span{font-size:var(--t-cap);font-weight:400;opacity:.7}

@@ -16,7 +16,7 @@ trap 'rm -rf "${STAGE:?}"' EXIT
 echo 'Building (log: ios-app/build/public/build.log)'
 xcodebuild build -project Nama.xcodeproj -scheme Nama -configuration Release \
   -destination 'generic/platform=iOS' -derivedDataPath "$WORK/DerivedData" \
-  PRODUCT_BUNDLE_IDENTIFIER="$PUBLIC_ID" DEVELOPMENT_TEAM='' \
+  NAMA_BUNDLE_ID="$PUBLIC_ID" DEVELOPMENT_TEAM='' \
   CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY='' \
   DEBUG_INFORMATION_FORMAT=dwarf GCC_GENERATE_DEBUGGING_SYMBOLS=NO \
   OTHER_SWIFT_FLAGS="-gnone -file-prefix-map $ROOT=." \
@@ -25,6 +25,8 @@ xcodebuild build -project Nama.xcodeproj -scheme Nama -configuration Release \
 mkdir "$STAGE/Payload"
 ditto "$WORK/DerivedData/Build/Products/Release-iphoneos/Nama.app" "$STAGE/Payload/Nama.app"
 APP="$STAGE/Payload/Nama.app"
+# Tools that sign with a free Apple ID have room for few identifiers, and the share button needs one of its own.
+rm -rf "${APP:?}/PlugIns"
 xcrun strip -S -x "$APP/Nama"
 
 [[ "$(plutil -extract CFBundleIdentifier raw "$APP/Info.plist")" == "$PUBLIC_ID" ]] || { echo 'Unexpected app identifier.'; exit 1; }

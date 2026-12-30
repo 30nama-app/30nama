@@ -127,7 +127,7 @@ class VlcEngine(private val context: Context) : MediaEngine {
         // Open at the resume point instead of buffering the beginning and seeking afterwards.
         if (position > 1) media.addOption(":start-time=" + position.toInt())
         if (request.hls && request.adaptive) {
-            media.addOption(":adaptive-logic=highest")
+            if (!request.free) media.addOption(":adaptive-logic=highest")
             if (request.ceiling > 0 && request.height > 0) media.addOption(":adaptive-maxheight=" + request.height)
         }
         val player = MediaPlayer(library)

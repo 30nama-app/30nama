@@ -1,9 +1,11 @@
 /* The app's helper on the TV, for this TV only (127.0.0.1). It starts when it is needed and stops by itself.
    1. The trailer page: YouTube refuses to play inside a page without a web address, and a TV app has none.
    2. Downloading ahead: Samsung's player keeps only about 32 MB of a file, a few seconds of a large one. The helper
-      keeps some minutes, also while paused, and the player reads from it. */
+      keeps some minutes, also while paused, and the player reads from it.
+   3. A phone as the keyboard (phone.js): the only part that other devices at home can reach, and only after the viewer opened it. */
 var http = require('http'), https = require('https'), url = require('url'), fs = require('fs'), os = require('os');
-var PORT = 8130, IDLE = 20 * 60000, last = Date.now();
+var PORT = 8130, IDLE = 20 * 60000, last = Date.now(), phone = null;
+try { phone = require('./phone.js'); } catch (e) {} // the rest works without it
 // The same page as android-app/tv/src/main/assets/host/trailer.html.
 var PAGE = [
   '<!doctype html><html><head><meta charset="utf-8"><style>html,body,#p{margin:0;width:100%;height:100%;background:#000;overflow:hidden;border:0}</style></head><body><div id="p"></div><script>',
@@ -52,11 +54,12 @@ var PAGE = [
 ].join('\n');
 
 /* ---------- downloading ahead ---------- */
-var MB = 1048576, PART = 2 * MB, LINES = 3, SLEEP = 60000, files = {};
+var MB = 1048576, PART = 2 * MB, LINES = 3, TOP = 6, SLEEP = 60000, files = {};
 // Counted in minutes of the film, not in megabytes, so an episode takes little data. After a jump only one minute is
 // fetched until the viewer has stayed there for a while: looking around in a film must not use up a limited connection.
+// The server limits each connection, so a very large film needs more of them: one is added every two seconds while less than a minute is ready.
 var FULL = 300, SHORT = 60, SETTLE = 20000;
-var agents = { 'http:': new http.Agent({ keepAlive: true, maxSockets: 6 }), 'https:': new https.Agent({ keepAlive: true, maxSockets: 6 }) };
+var agents = { 'http:': new http.Agent({ keepAlive: true, maxSockets: TOP + 2 }), 'https:': new https.Agent({ keepAlive: true, maxSockets: TOP + 2 }) };
 
 // How much to keep: 40% of what is free, up to 256 MB (Samsung closes apps that take too much). Asked again every second, so it shrinks when the TV needs memory.
 function room(kept) {
@@ -96,10 +99,18 @@ function load(f, i) {
     if (over) return; over = true; f.busy--; c.stop = null;
     if (c.got === c.size) f.fails = 0;
     else if (e !== 'cut') {
-      // some servers allow one connection only; a link can also run out, so then it is asked for again
-      if (e && e.code && f.lines > 1) f.lines = 1; else { f.fails++; if (e && e.code) f.at = f.url; }
+      // A server that is busy for a moment (502) only gets the same question again. 503 and the 400s mean too many connections,
+      // sometimes only until it has noticed that older ones are closed, so one more is tried again later.
+      var code = e && typeof e.code === 'number' ? e.code : 0, refused = code && (code < 500 || code === 503), alone = !f.busy;
+      var first = Date.now() >= f.rest; // several connections that break together are one failure
+      if (refused) {
+        f.lines = Math.max(1, f.busy); if (first) f.pause = Math.min(120000, f.pause * 2);
+        f.more = Date.now() + f.pause; if (alone) f.at = f.url; // or the link has run out
+      }
+      if (first && (alone || !code)) f.fails++;
       if (f.fails > 8) f.bad = true;
-      f.rest = Date.now() + Math.min(4000, 250 * (f.fails + 1)); setTimeout(function () { pump(f); }, f.rest - Date.now() + 5);
+      var wait = alone || !code ? Math.min(4000, 250 * (f.fails + 1)) : 300;
+      f.rest = Math.max(f.rest, Date.now() + wait); setTimeout(function () { pump(f); }, wait + 5);
     }
     if (e !== 'cut') wake(f);
   }
@@ -132,6 +143,7 @@ function pump(f) {
   var over = rest.length + last - first + 1 + want.length - Math.floor(f.cap / PART);
   rest.filter(function (k) { return k > 0; }).sort(function (a, b) { return f.parts[a].used - f.parts[b].used; }).slice(0, Math.max(0, over)).forEach(function (k) { delete f.parts[k]; });
   if (Date.now() < f.rest) return;
+  if (f.lines < TOP && Date.now() >= f.more && (f.lines < LINES || (f.secs && stat(f).ahead < SHORT * f.size / f.secs))) { f.lines++; f.more = Date.now() + 2000; }
   for (i = first; i <= last; i++) want.push(i);
   for (i = 0; i < want.length && f.busy < f.lines; i++) {
     var c = f.parts[want[i]];
@@ -141,7 +153,7 @@ function pump(f) {
 function wake(f) { f.readers.slice().forEach(function (r) { flow(f, r); }); pump(f); }
 function drop(f, r) { var i = f.readers.indexOf(r); if (i >= 0) f.readers.splice(i, 1); r.over = true; if (f.main === r) f.main = null; }
 // this read is where the film plays
-function lead(f, r) { if (Math.abs(r.at - f.pos) > 2 * PART) f.jumped = Date.now(); f.main = r; f.pos = r.at; }
+function lead(f, r) { if (Math.abs(r.at - f.pos) > 2 * PART) { f.jumped = Date.now(); f.pause = 5000; } f.main = r; f.pos = r.at; }
 // hand the player what is there. A second, short read (the index at the end of a file) must not move the download place
 function flow(f, r) {
   if (f.bad) { drop(f, r); r.res.destroy(); return; }
@@ -180,7 +192,7 @@ function stat(f) {
 }
 function openFile(q, tries, done) {
   Object.keys(files).forEach(function (k) { forget(files[k]); }); // one film at a time, and some servers allow one connection
-  var f = { id: '', url: q.url, at: q.url, agent: String(q.agent || 'Mozilla/5.0'), size: 0, count: 0, type: '', parts: {}, readers: [], main: null, pos: 0, busy: 0, lines: LINES, fails: 0, rest: 0, cap: 0, seen: Date.now(), secs: 0, time: 0, jumped: Date.now(), bad: false, gone: false };
+  var f = { id: '', url: q.url, at: q.url, agent: String(q.agent || 'Mozilla/5.0'), size: 0, count: 0, type: '', parts: {}, readers: [], main: null, pos: 0, busy: 0, lines: LINES, more: Date.now() + 2000, pause: 5000, fails: 0, rest: 0, cap: 0, seen: Date.now(), secs: 0, time: 0, jumped: Date.now(), bad: false, gone: false };
   fetchPart(f, 0, 1, 0, function (e, res) {
     var m = !e && /\/(\d+)$/.exec(res.headers['content-range'] || '');
     if (res) res.resume();
@@ -218,6 +230,7 @@ var server = http.createServer(function (req, res) {
   var id = /^\/t\/([\w-]{11}(?:,[\w-]{11}){0,3})$/.exec(req.url), h = { 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Referrer-Policy': 'strict-origin-when-cross-origin' };
   if (req.url === '/ping') { h['Content-Type'] = 'text/plain'; res.writeHead(200, h); res.end('ok ahead'); return; }
   if (/^\/ahead/.test(req.url)) { ahead(req, res, h); return; }
+  if (phone && /^\/phone(\/sync)?(\?|$)/.test(req.url)) { phone(req, res, h); return; }
   if (!id) { res.writeHead(404, h); res.end(); return; }
   h['Content-Type'] = 'text/html; charset=utf-8';
   res.writeHead(200, h); res.end(PAGE.replace('__IDS__', id[1]));
@@ -230,4 +243,4 @@ setInterval(function () {
 }, 60000);
 module.exports.onStart = function () {};
 module.exports.onRequest = function () {};
-module.exports.onExit = function () { try { server.close(); } catch (e) {} };
+module.exports.onExit = function () { try { server.close(); if (phone) phone.close(); } catch (e) {} };

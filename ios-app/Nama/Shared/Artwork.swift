@@ -89,8 +89,9 @@ struct PosterCard: View {
             withAnimation { wording = false }
         }
         .contextMenu {
-            RateButtons(post: post)
-            HideButtons(post: post)
+            PlayOnTV(post: post)
+            RateMenu(post: post)
+            GenreMenu(post: post)
             Button { store.setWatched(post, !store.isWatched(post.id)); if progress != nil && store.isWatched(post.id) { onRemove?(post) } } label: {
                 Label(store.isWatched(post.id) ? store.tr("Mark as Not Watched", "دیده نشده") : store.tr("Mark as Watched", "دیده شده"),
                       systemImage: store.isWatched(post.id) ? "eye.slash" : "eye")

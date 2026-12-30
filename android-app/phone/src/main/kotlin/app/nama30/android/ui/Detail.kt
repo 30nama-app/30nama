@@ -310,7 +310,7 @@ private fun EpisodeRow(index: Int, episode: Episode, model: DetailModel, onPlay:
     }
 }
 
-/** What this title is available in. Play itself is not changed: it always starts with the highest. */
+/** What this title is available in. Play itself is not changed: it starts with the quality from Settings. */
 @Composable
 private fun Qualities(model: DetailModel) {
     val store = LocalStore.current
@@ -350,8 +350,8 @@ fun QualityPicker(overlay: Overlay.QualityPicker) {
                 known.isEmpty() -> item { Empty(store.tr("No compatible source is available for this title.", "منبع سازگار برای این عنوان وجود ندارد.")) }
                 else -> item {
                     val best = MediaSource.preferred(known, AudioMix.entries.firstOrNull { it.key == Prefs.audioMix })
-                    Section(footer = store.tr("Play always starts with the highest. A quality chosen here is used this time only.",
-                        "دکمهٔ پخش همیشه با بالاترین کیفیت شروع می‌کند. کیفیتی که اینجا انتخاب کنید فقط برای همین بار است.")) {
+                    Section(footer = store.tr("Play starts with the quality chosen in Settings. One chosen here is used this time only.",
+                        "دکمهٔ پخش با کیفیتی که در تنظیمات انتخاب شده شروع می‌کند. کیفیتی که اینجا انتخاب کنید فقط برای همین بار است.")) {
                         for (source in known) Line(source.label, detail = if (source.id == best?.id) store.tr("Highest", "بالاترین") else null,
                             onClick = { close(); overlay.onPick(index, source) }) { Glyph(R.drawable.ic_play_arrow_fill, size = 20.dp, tint = Theme.quiet) }
                     }

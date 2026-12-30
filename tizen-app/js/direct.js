@@ -194,6 +194,39 @@
       return (epMem[k] = v);
     }).catch(function () { clearTimeout(t); return null; }); // network/CORS failure: not cached, trust the name
   };
+  // What a file that does not play really holds, from the names an MKV keeps in its first bytes: "HEVC 10-bit, Dolby Vision, DTS". Never rejects.
+  D.inside = function (url) {
+    var ctl = typeof AbortController !== 'undefined' ? new AbortController() : null, t = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+    return fetch(N.proxied(url), { headers: { Range: 'bytes=0-262143' }, signal: ctl && ctl.signal }).then(function (r) {
+      if (r.status !== 206) { if (r.body && r.body.cancel) r.body.cancel().catch(function () {}); clearTimeout(t); return 'HTTP ' + r.status; }
+      return r.arrayBuffer().then(function (buf) { clearTimeout(t); return D.formats(new Uint8Array(buf)); });
+    }).catch(function () { clearTimeout(t); return ''; });
+  };
+  D.formats = function (b) {
+    var s = '', out = [], i, m, re = /(?:V_MPEGH\/ISO\/HEVC|V_MPEG4\/ISO\/AVC|V_AV1|V_VP9|V_VP8|V_MPEG[0-9A-Z\/]*|V_MS\/VFW\/FOURCC|A_[A-Z0-9_\/]+)/g;
+    function add(x) { if (x && out.indexOf(x) < 0 && out.length < 6) out.push(x); }
+    for (i = 0; i < b.length; i++) s += String.fromCharCode(b[i]);
+    // the profile is in the setup data (63 A2, its length, then 1 and the profile) close to the name
+    function profile(at) {
+      var p, n; for (p = Math.max(0, at - 300); p < at + 600 && p < b.length - 8; p++) if (b[p] === 0x63 && b[p + 1] === 0xA2) { n = b[p + 2] & 0x80 ? 3 : b[p + 2] & 0x40 ? 4 : 5; if (b[p + n] === 1) return b[p + n + 1]; }
+      return 0;
+    }
+    // an older format keeps its four letters 16 bytes into the same setup data: XVID, DX50
+    function old(at) {
+      var p, n, w; for (p = Math.max(0, at - 300); p < at + 600 && p < b.length - 28; p++) if (b[p] === 0x63 && b[p + 1] === 0xA2) { n = b[p + 2] & 0x80 ? 3 : b[p + 2] & 0x40 ? 4 : 5; w = s.substr(p + n + 16, 4); if (/^[A-Za-z0-9]{4}$/.test(w)) return w.toUpperCase(); }
+      return '';
+    }
+    while ((m = re.exec(s))) {
+      if (b[m.index - 2] !== 0x86 || !(b[m.index - 1] & 0x80)) continue; // the name comes after its own mark and length
+      var c = m[0].slice(0, b[m.index - 1] & 0x7f), p = /^V_MPEG[H4]/.test(c) ? profile(m.index) : 0;
+      if (/HEVC/.test(c)) add('HEVC' + ((p & 31) === 2 ? ' 10-bit' : (p & 31) > 3 ? ' 4:2:2' : ''));
+      else if (/AVC/.test(c)) add('H.264' + (p === 110 ? ' 10-bit' : p === 122 ? ' 4:2:2' : ''));
+      else if (/FOURCC/.test(c)) add(old(m.index) || 'AVI video');
+      else add(c.replace(/^[VA]_/, '').replace(/^MPEG\/L3$/, 'MP3').replace(/^(AAC|PCM|DTS)\/.*$/, '$1'));
+    }
+    if (/dvcC|dvvC|dvwC/.test(s)) add('Dolby Vision');
+    return out.join(', ');
+  };
   // url for items[idx]: the given file if its content matches (or can't be read); else the same-season file that really holds
   // this episode in the same release; null if none was found
   D.resolve = function (items, idx, url) {

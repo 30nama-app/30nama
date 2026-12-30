@@ -15,6 +15,9 @@ struct PlayerView: View {
     @State private var scrubbing = false
     @State private var stills: [Int: EpisodeStill] = [:]
     @State private var hideToken = UUID()
+    /// The film is on its way to the TV, or why that did not work.
+    @State private var moving = false
+    @State private var movingProblem: String?
     @AppStorage("subtitle-size") private var subtitleSize = 22.0
     @AppStorage("subtitle-color") private var subtitleColor = "white"
     @AppStorage("subtitle-brightness") private var subtitleBrightness = 1.0
@@ -34,6 +37,27 @@ struct PlayerView: View {
         panel = nil
         onClose()
         model.close()
+    }
+    /// The same film at the same second on the TV. It closes here only once the TV has it.
+    private func moveToTV() {
+        guard !moving else { return }
+        if !model.paused { model.toggle() }
+        let post = model.post, episode = model.episode, at = model.elapsed
+        moving = true; movingProblem = nil
+        Task {
+            defer { moving = false }
+            do {
+                try await TVLink.shared.play(post.id, season: post.isSeries ? episode.season : "", episode: post.isSeries ? episode.number : "", at: at)
+                guard !closing else { return }
+                closePlayer()
+                try? await Task.sleep(for: .milliseconds(700)) // the player has to be gone first
+                TVLink.shared.remote = true
+            } catch {
+                movingProblem = error.localizedDescription
+                try? await Task.sleep(for: .seconds(5))
+                movingProblem = nil
+            }
+        }
     }
     var body: some View {
         GeometryReader { geometry in
@@ -69,6 +93,25 @@ struct PlayerView: View {
                 if model.loading || model.waiting {
                     ProgressView().scaleEffect(1.4).tint(.white)
                         .accessibilityLabel(store.tr("Buffering", "در حال بارگیری")).allowsHitTesting(false)
+                }
+                if let goal = model.goal {
+                    // One longer wait: how far it is, and why it is needed.
+                    VStack(spacing: 4) {
+                        Text(store.tr("\(time(min(ahead, goal))) of \(time(goal)) ready", "\(time(min(ahead, goal))) از \(time(goal)) آماده"))
+                            .font(.subheadline.weight(.semibold)).monospacedDigit()
+                        if model.ready.slow {
+                            Text(store.tr("Your download: \(rate(model.ready.speed)). This film needs \(rate(model.ready.need)).",
+                                          "سرعت دانلود: \(rate(model.ready.speed))، نیاز این فیلم: \(rate(model.ready.need))"))
+                                .font(.caption).multilineTextAlignment(.center)
+                        }
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 8).background(.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(.horizontal, 16).offset(y: -84).allowsHitTesting(false)
+                }
+                if moving || movingProblem != nil {
+                    HStack(spacing: 10) { if moving { ProgressView().tint(.white) }; Text(movingProblem ?? store.tr("Opening on the TV…", "باز کردن در تلویزیون…")).font(.subheadline.weight(.semibold)) }
+                        .padding(.horizontal, 16).padding(.vertical, 11).background(.black.opacity(0.8), in: RoundedRectangle(cornerRadius: 12))
+                        .padding(.horizontal, 16).offset(y: 84).allowsHitTesting(false)
                 }
                 if let problem = model.problem {
                     VStack(spacing: 18) {
@@ -134,6 +177,7 @@ struct PlayerView: View {
                     if model.offline || model.playingDownload { Text(store.tr("Downloaded", "دانلود شده")).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
+                if TVLink.shared.connected && model.problem == nil { icon("tv", store.tr("Play on TV", "پخش در تلویزیون")) { moveToTV() }.disabled(moving) }
                 if model.engineKind == .native {
                     if pip.possible { icon("pip.enter", "Picture in Picture") { pip.toggle() } }
                     RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
@@ -145,7 +189,8 @@ struct PlayerView: View {
                     icon("gobackward.10", store.tr("Back 10 seconds", "۱۰ ثانیه عقب")) { model.seek(model.elapsed - 10) }
                     Button { model.toggle(); hideToken = UUID() } label: {
                         Image(systemName: model.paused ? "play.fill" : "pause.fill")
-                            .font(.system(size: 32)).frame(width: 68, height: 68).background(.ultraThinMaterial, in: Circle())
+                            .font(.system(size: 32)).opacity(model.waiting ? 0 : 1) // the loading circle is there then
+                            .frame(width: 68, height: 68).background(.ultraThinMaterial, in: Circle())
                     }.accessibilityLabel(model.paused ? store.tr("Play", "پخش") : store.tr("Pause", "مکث"))
                     icon("goforward.10", store.tr("Forward 10 seconds", "۱۰ ثانیه جلو")) { model.seek(model.elapsed + 10) }
                 }
@@ -153,6 +198,11 @@ struct PlayerView: View {
             Spacer(minLength: 4)
             HStack {
                 if let skip = model.skip { Button(skip.0) { model.seek(skip.1) }.buttonStyle(.borderedProminent) }
+                if !model.playingDownload, !model.loading, ahead >= 1 {
+                    // How much is downloaded ahead of the picture, as on the TV.
+                    Label(time(ahead) + " " + store.tr("ready", "آماده") + megabytes, systemImage: "arrow.down.circle")
+                        .font(.caption.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
+                }
                 Spacer()
                 if model.index + 1 < model.episodes.count {
                     Button(model.episode.credits > 0 && model.elapsed >= model.episode.credits ? store.tr("Up Next", "قسمت بعد") : store.tr("Next Episode", "قسمت بعد")) {
@@ -170,12 +220,16 @@ struct PlayerView: View {
                            if !editing, let value = scrub { model.seek(value) }
                            if !editing { scrub = nil; hideToken = UUID() }
                        })
-                    .background(alignment: .leading) {
-                        // How far the film is downloaded.
+                    .overlay {
+                        // How far the film is downloaded, in front of the slider's own line, which would cover it.
                         GeometryReader { box in
-                            Capsule().fill(.white.opacity(0.35)).frame(width: box.size.width * min(1, model.buffered / max(1, model.duration)), height: 4)
+                            // The middle of the knob never reaches the ends of the slider.
+                            let edge: CGFloat = if #available(iOS 26, *) { 18 } else { 14 }
+                            let width = box.size.width - 2 * edge, length = max(1, model.duration)
+                            let start = edge + width * min(1, (scrub ?? model.elapsed) / length), end = edge + width * min(1, model.buffered / length)
+                            Capsule().fill(.white.opacity(0.7)).frame(width: max(0, end - start), height: 4).offset(x: start)
                                 .frame(maxHeight: .infinity)
-                        }.accessibilityHidden(true)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                     }
                     .accessibilityAdjustableAction { direction in model.seek(model.elapsed + (direction == .increment ? 10 : -10)) }
                     .accessibilityLabel(store.tr("Playback position", "موقعیت پخش"))
@@ -205,6 +259,10 @@ struct PlayerView: View {
             Label(label, systemImage: icon).font(.subheadline.weight(.medium)).frame(minHeight: 44).padding(.horizontal, 4)
         }.buttonStyle(.plain).accessibilityLabel(title(panel))
     }
+    /// Seconds downloaded ahead of the picture.
+    private var ahead: Double { model.ready.seconds }
+    private var megabytes: String { model.ready.bytes > 0 ? " (\(model.ready.bytes / 1_048_576) MB)" : "" }
+    private func rate(_ bytes: Double) -> String { "\(Int((bytes * 8 / 1_000_000).rounded())) Mbit/s" }
     private func title(_ panel: Panel) -> String {
         switch panel {
         case .quality: store.tr("Quality", "کیفیت")
@@ -220,8 +278,12 @@ struct PlayerView: View {
             List {
                 Section {
                     if model.actualHeight > 0 { LabeledContent(store.tr("Currently Playing", "در حال پخش"), value: "\(model.actualHeight)p") }
-                    if !model.playingDownload, model.buffered > model.elapsed {
-                        LabeledContent(store.tr("Ready", "آماده"), value: Duration.seconds(model.buffered - model.elapsed).formatted(.time(pattern: .minuteSecond)))
+                    if !model.playingDownload, ahead > 0 {
+                        LabeledContent(store.tr("Ready", "آماده"), value: time(ahead) + megabytes)
+                        if model.ready.speed > 0 {
+                            LabeledContent(store.tr("Download speed", "سرعت دانلود"), value: rate(model.ready.speed))
+                            LabeledContent(store.tr("This film needs", "نیاز این فیلم"), value: rate(model.ready.need))
+                        }
                     }
                     LabeledContent(store.tr("Engine", "پخش‌کننده"), value: model.engineKind.label)
                     if let selected = model.selected {

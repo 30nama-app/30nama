@@ -21,6 +21,16 @@
       out.push(encodeURIComponent(k) + '=' + encodeURIComponent(params[k]));
     return out.join('&');
   }
+  // Titles and stories come with web codes ("England&#039;s"). Done on the whole answer, before it is read, so it stays quick.
+  // "&amp;" only between spaces: inside a link it could belong there.
+  function plain(txt) {
+    if (txt.indexOf('&') < 0) return txt;
+    return txt.replace(/&#(\d{2,6});|&#x([0-9a-f]{2,5});|&(quot|nbsp|lt|gt);| &amp; /gi, function (all, dec, hex, name) {
+      if (dec || hex) { var n = parseInt(dec || hex, dec ? 10 : 16); return n < 32 ? ' ' : n > 65535 ? '' : JSON.stringify(String.fromCharCode(n)).slice(1, -1); }
+      return name ? { quot: '\\"', nbsp: ' ', lt: '<', gt: '>' }[name.toLowerCase()] : ' & ';
+    });
+  }
+  api.plain = plain;
   api.raw = function (host, key, name, params, token) {
     // dev/test hook: tools-video/eps-test.js injects window.__mock = {action: fn(params) -> envelope}
     if (window.__mock && window.__mock[name]) return Promise.resolve(window.__mock[name](params || {}));
@@ -36,7 +46,7 @@
       .then(function (r) {
         var ra = parseFloat(r.headers && r.headers.get && r.headers.get('retry-after'));
         return r.text().then(function (txt) {
-          try { var j = JSON.parse(txt); api.lastOk = Date.now(); return j; }
+          try { var j = JSON.parse(plain(txt)); api.lastOk = Date.now(); return j; }
           catch (e) {
             if (r.status === 403) { api.accessBlocked = true; throw new Error(N.t('apiBlocked')); }
             var er = new Error((r.status === 429 ? '429 ' : r.status >= 500 ? '5xx ' : '') + 'bad json from ' + name); er.retry = r.status === 429 || r.status >= 500; er.retryAfter = isNaN(ra) ? 0 : Math.min(ra, 10) * 1000; throw er; }
@@ -320,6 +330,15 @@
     }
     return lib.promise;
   };
+  // Read again from 30nama: a phone may have changed the list since. Rejects when it cannot be read, because the call that adds also removes.
+  lib.fresh = function () {
+    if (!N.isLoggedIn() || N.profiles.id) return lib.ready();
+    var token = N.session.token;
+    return api.get('user_mylist').then(function (raw) {
+      var d = normalizeLibrary(raw); if (N.isLoggedIn() && N.session.token === token && !N.profiles.id) { lib.data = d; lib.promise = Promise.resolve(d); }
+      return d;
+    });
+  };
   // a profile other than the account's own keeps its lists here
   function ownLists() { var l = N.store.get('lists', null) || {}; return { watchlist: l.watchlist || [], favorite: l.favorite || [] }; }
   function ownToggle(group, id, post, onFlip) {
@@ -331,6 +350,19 @@
       return add;
     });
   }
+  // a sync changed the marks of such a profile, so its lists follow
+  lib.follow = function (marks, ids) {
+    if (!N.profiles.id || !ids.length) return;
+    var l = ownLists();
+    ids.forEach(function (id) {
+      var m = marks[id];
+      [['favorite', N.taste.opinionOf(m) === 'love'], ['watchlist', !!(m && m.l)]].forEach(function (g) {
+        var had = l[g[0]].some(function (p) { return String(p.id) === id; }); if (had === g[1]) return;
+        l[g[0]] = l[g[0]].filter(function (p) { return String(p.id) !== id; }); if (g[1]) l[g[0]].unshift(m.p);
+      });
+    });
+    N.store.set('lists', l);
+  };
   lib.has = function (group, id) { return !!(lib.data && lib.data[group] && lib.data[group][String(id)]); };
   // Optimistic: the flag flips (and onFlip(added) runs) before the request; a failure flips it back and rejects. post (optional) patches the cached My List pages.
   lib.toggle = function (group, id, post, onFlip) {
@@ -436,6 +468,9 @@
   var WP_ADD_MS = 14 * 864e5;
   var WP_NEAR = 90; // seconds a report may lag behind
   function wpReached(l, srv) { return !!srv && String(srv.file_id) === String(l.file_id) && Math.abs(srv.time - l.time) <= WP_NEAR; }
+  // the titles last shown in Continue watching, also those started on another device (for ai.js)
+  var started = null;
+  wp.started = function () { return started && started.who === N.profiles.id + '|' + tokenNow() ? started.posts : []; };
   wp.cw = function (posts, raw) {
     var answered = !!posts; posts = posts || []; raw = raw || [];
     var loc = N.store.get('wpLocal', {}), now = Date.now(), seen = {}, front = [], rest = [];
@@ -463,16 +498,33 @@
       if (ri >= rest.length || (fi < front.length && front[fi].at >= rest[ri].at)) all.push(front[fi++]); else all.push(rest[ri++]);
     }
     all = all.filter(function (x) { return (x.p.options && x.p.options.is_series) || !N.progress.finished(x.r.continue_watching || x.r, x.p); }); // a film at its credits is done
-    return { posts: all.map(function (x) { return x.p; }), raw: all.map(function (x) { return x.r; }) };
+    var out = { posts: all.map(function (x) { return x.p; }), raw: all.map(function (x) { return x.r; }) };
+    started = { who: N.profiles.id + '|' + tokenNow(), posts: out.posts };
+    return out;
   };
-  // remove a title from the server's Continue Watching; our own progress for it goes too, or wp.cw would bring it back
+  // Remove a title from the server's Continue Watching, as if it was never played: our own progress goes too, or wp.cw would bring it back,
+  // and so does its place in History, which the suggestions and the AI read. What was rated or marked as watched stays.
   wp.dismiss = function (postId) {
-    return (N.profiles.id ? Promise.resolve() : api.get('continue_watching_dismiss', { id: postId })).then(function (r) {
+    return (N.player && N.player.settled ? N.player.settled() : Promise.resolve()).then(function () { // a last report on its way would bring it back
+      if (N.profiles.id || !N.isLoggedIn()) return null;
+      // 30nama refuses a title that is not on its list, which happens when it missed what was played: then there is nothing to remove there
+      return api.get('continue_watching_dismiss', { id: postId }).catch(function (e) {
+        return api.get('continue_watching').then(function (r) {
+          var l = r instanceof Array ? r : r && r.posts;
+          if (!(l instanceof Array) || l.some(function (p) { return String((p && (p.id || p.post_id || (p.post && p.post.id))) || '') === String(postId); })) throw e;
+          return null;
+        });
+      });
+    }).then(function (r) {
       var id = String(postId);
       ['wpLocal', 'wpServer', 'wpPosts'].forEach(function (k) { var m = N.store.get(k, {}); if (m[id]) { delete m[id]; N.store.set(k, m); } });
       delete wpPostSaved[id];
       N.progress.forget(postId);
+      if (started) started.posts = started.posts.filter(function (p) { return String(p.id) !== id; });
+      if (N.player && N.player.last && String(N.player.last.post_id) === id) N.player.last = null;
+      var gone = N.store.get('gone', {}); gone[id] = Date.now(); Object.keys(gone).sort(function (a, b) { return gone[b] - gone[a]; }).slice(200).forEach(function (k) { delete gone[k]; }); N.store.set('gone', gone); // for a phone that still has it
       api.drop(['continue_watching', 'stream']);
+      N.taste.touch();
       return r;
     });
   };
@@ -553,7 +605,9 @@
   N.cover = function (p) { var c = p && p.image && p.image.cover; return c ? (c.jpg || c.webp || '') : ''; };
   N.title = function (p) {
     var t = p.title || {};
-    return (N.lang === 'fa' && t.local) ? t.local : (t.english || t.local || '');
+    return clean((N.lang === 'fa' && t.local) ? t.local : (t.english || t.local || ''));
   };
-  N.plot = function (p) { var t = p.plot || {}; return (N.lang === 'fa' && t.local) ? t.local : (t.english || t.local || ''); };
+  N.plot = function (p) { var t = p.plot || {}; return clean((N.lang === 'fa' && t.local) ? t.local : (t.english || t.local || '')); };
+  // what was saved on this TV before the web codes were taken out
+  function clean(t) { try { return typeof t === 'string' && t.indexOf('&') >= 0 ? JSON.parse(api.plain(JSON.stringify(t))) : t; } catch (e) { return t; } }
 })();

@@ -28,7 +28,10 @@ final class PlayerModel: ObservableObject {
     @Published var elapsed: Double = 0
     @Published var duration: Double = 0
     /// The second up to which the film is downloaded.
-    @Published var buffered: Double = 0
+    var buffered: Double { ready.seconds > 0 ? elapsed + ready.seconds : 0 }
+    @Published private(set) var ready = Ready()
+    /// Set while the film waits until this many seconds are ready.
+    @Published private(set) var goal: Double?
     @Published var actualHeight = 0
     @Published var loading = true
     @Published var waiting = false
@@ -71,6 +74,8 @@ final class PlayerModel: ObservableObject {
     private var opened = Date.distantPast
     private var resumeAfterInterruption = false
     private var ticks = 0
+    private var goalEnds = Date.distantPast, goalLast = Date.distantPast, goalNext = PlayerModel.shortest, calm = Date.distantPast
+    private static let shortest = 20.0, longest = 60.0
 
     init(_ request: PlaybackRequest, store: AppStore) {
         post = request.post
@@ -92,7 +97,10 @@ final class PlayerModel: ObservableObject {
         return OfflineDownloads.shared.saved(scope: store.session?.scope ?? "guest", post: post, episode: episode,
                                              only: episodes.count == 1)?.localSource
     }
-    var highest: MediaSource? {
+    var highest: MediaSource? { best(of: sources) }
+    /// What a title starts with: the highest, unless Settings says otherwise.
+    private var starting: MediaSource? { best(of: StartQuality.current.order(sources)) }
+    private func best(of sources: [MediaSource]) -> MediaSource? {
         guard let best = MediaSource.preferred(sources, mix: AudioMix(rawValue: UserDefaults.standard.string(forKey: "preferred-audio-mix") ?? "")) else { return nil }
         if let selected, let current = sources.first(where: { $0.id == selected.id }), current.supported, current.sameRendition(as: best) { return current }
         return best
@@ -167,6 +175,7 @@ final class PlayerModel: ObservableObject {
         guard !closed, wantPlaying != value else { return }
         wantPlaying = value
         paused = !value
+        goal = nil // pausing, and playing again, ends the wait
         guard !loading, problem == nil else { return }
         if value { engine.play(speed: speed) } else { engine.pause(); report(final: true) }
     }
@@ -196,7 +205,8 @@ final class PlayerModel: ObservableObject {
         elapsed = position
         pendingPosition = position
         duration = 0
-        buffered = 0
+        ready = Ready()
+        goalNext = Self.shortest
         ended = false
         wantPlaying = true
         paused = false
@@ -227,7 +237,7 @@ final class PlayerModel: ObservableObject {
             sources = choices
             let chosen = wanted.flatMap { wanted in choices.first { $0.supported && $0.id == wanted.id } ?? choices.first { $0.supported && $0.sameKind(as: wanted) } }
             automaticSource = chosen == nil
-            guard let best = chosen ?? highest else {
+            guard let best = chosen ?? starting else {
                 problem = store.tr("30nama returned no compatible playback sources for this episode.", "منبع سازگار برای پخش این قسمت موجود نیست.")
                 loading = false
                 return
@@ -274,6 +284,7 @@ final class PlayerModel: ObservableObject {
             : UserDefaults.standard.double(forKey: offsetKey)
         loading = true
         waiting = false
+        goal = nil
         pendingPosition = position
         problem = nil
         let item = episode
@@ -300,6 +311,7 @@ final class PlayerModel: ObservableObject {
             }
             loading = false
             opened = Date()
+            calm = Date().addingTimeInterval(4)
             lastReport = Date()
             if wantPlaying { activeEngine.play(speed: speed) }
             else { activeEngine.pause() }
@@ -360,7 +372,7 @@ final class PlayerModel: ObservableObject {
         }
         // Retry alternatives of equal or greater resolution, as the TV app does.
         // A slow connection must never silently reduce quality.
-        if automaticSource, attempted.count < 6, let next = sources.first(where: {
+        if automaticSource, attempted.count < 6, let next = StartQuality.current.order(sources).first(where: {
             $0.supported && $0.height >= source.height && !attempted.contains(attemptKey($0, preferredEngine(for: $0)))
         }) {
             await open(next, position: position, generation: current)
@@ -416,7 +428,7 @@ final class PlayerModel: ObservableObject {
         waiting = false
         problem = nil
         if offline || previous?.url.isFileURL == true {
-            if let source = previous ?? highest {
+            if let source = previous ?? starting {
                 loadTask = Task { await open(source, position: position, generation: current) }
             } else { loading = false; problem = store.tr("The downloaded file is unavailable.", "فایل دانلود شده در دسترس نیست.") }
             return
@@ -436,7 +448,7 @@ final class PlayerModel: ObservableObject {
                 guard generation == current, !Task.isCancelled, !closed else { return }
                 sources = inspected
                 let match = automaticSource ? nil : inspected.first { source in source.supported && previous.map(source.sameKind) == true }
-                guard let source = match ?? highest else {
+                guard let source = match ?? starting else {
                     loading = false
                     problem = store.tr("30nama returned sources that neither player can open.", "منابع موجود با پخش‌کننده‌ها سازگار نیستند.")
                     return
@@ -510,7 +522,28 @@ final class PlayerModel: ObservableObject {
         let value = max(0, duration > 0 ? min(duration, value) : value)
         if ended { start(index, position: value); return }
         elapsed = value
+        if goal != nil { release() }
+        calm = Date().addingTimeInterval(4); goalNext = Self.shortest
         Task { await engine.seek(value); report(final: true) }
+    }
+
+    /// The download is slower than the film. One longer wait is better than a stop every few seconds, and each further
+    /// one is longer. The same rule as on the TV. Apple's player already waits like this by itself, and while it is paused
+    /// it does not tell how much it has.
+    private func holdIfNeeded(_ stalled: Bool) {
+        guard engineKind == .vlc, goal == nil, stalled, wantPlaying, ready.helped, Date() >= calm,
+              Double(ready.bytes) <= max(8_388_608, ready.need * 2), elapsed + ready.seconds < duration - 1 else { return }
+        if Date().timeIntervalSince(goalLast) > 300 { goalNext = Self.shortest }
+        // Not more than fits, and not beyond the end of the film.
+        goal = min(goalNext, Double(ready.limit) * 0.8 / ready.need, duration - elapsed)
+        goalNext = min(Self.longest, goalNext + 20)
+        goalEnds = Date().addingTimeInterval(90)
+        engine.pause()
+    }
+    private func release() {
+        goal = nil
+        goalLast = Date(); calm = Date().addingTimeInterval(8)
+        if wantPlaying { engine.play(speed: speed) }
     }
     private func tick() {
         guard !closed, !loading, problem == nil else { return }
@@ -532,17 +565,20 @@ final class PlayerModel: ObservableObject {
             return
         }
         // Publish only real changes. Redrawing the whole player four times a second made it stutter.
-        let time = engine.time, length = engine.duration, height = engine.actualHeight, stalled = !paused && engine.buffering
+        let time = engine.time, length = engine.duration, height = engine.actualHeight, stalled = !paused && goal == nil && engine.buffering
         if abs(elapsed - time) >= 0.05 { elapsed = time }
         if duration != length { duration = length }
         if actualHeight != height { actualHeight = height }
-        if waiting != stalled { waiting = stalled }
+        if waiting != (stalled || goal != nil) { waiting = stalled || goal != nil }
         keepAwake(!paused)
         ticks += 1
         if ticks % 8 == 0 { refreshTracks() }
         if ticks % 4 == 0 {
-            let end = engine.readAhead()
-            if abs(buffered - end) >= 1 { buffered = end }
+            let now = engine.readAhead(waiting: goal != nil)
+            if abs(ready.seconds - now.seconds) >= 1 || ready.helped != now.helped || abs(ready.speed - now.speed) > now.need * 0.02 { ready = now }
+            if let goal {
+                if !now.helped || now.seconds >= goal || elapsed + now.seconds >= duration - 1 || Date() > goalEnds { release() }
+            } else { holdIfNeeded(stalled) }
         }
         let text = track.text(at: elapsed - offset)
         if subtitleText != text { subtitleText = text }

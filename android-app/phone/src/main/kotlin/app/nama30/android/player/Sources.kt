@@ -1,5 +1,6 @@
 package app.nama30.android.player
 
+import app.nama30.android.core.Prefs
 import app.nama30.android.core.Http
 import app.nama30.android.core.J
 import app.nama30.android.core.Localized
@@ -64,7 +65,7 @@ data class MediaSource(
     val supported get() = container == "HLS" || container in FILES
     /** The device's own decoder can probably play it; otherwise VLC goes first. */
     val nativeSupported get() = supported && !knownIncompatible
-    val request get() = MediaRequest(url, !direct, adaptive, ceiling, height)
+    val request get() = MediaRequest(url, !direct, adaptive, ceiling, height, free = adaptive && ceiling == 0 && Prefs.startQuality == "auto")
     /** The same choice behind another link: links change each time 30nama is asked. */
     fun sameKind(other: MediaSource) = height == other.height && container == other.container && release == other.release && adaptive == other.adaptive && mix == other.mix
     fun engine(preference: String) = if (preference == "vlc" || !nativeSupported) EngineKind.VLC else EngineKind.EXO
@@ -96,6 +97,13 @@ data class MediaSource(
                 a.adaptive != b.adaptive -> first(!a.adaptive)
                 else -> a.id.compareTo(b.id)
             }
+        }
+        /** Best first, then ordered by the choice in Settings: what fits it, what does not say, and the least above it. Nothing is left out, in case the rest fails. */
+        fun ordered(ranked: List<MediaSource>, choice: String): List<MediaSource> {
+            // A stream that the player may lower and raise with the connection.
+            if (choice == "auto") return ranked.sortedBy { if (it.adaptive && it.ceiling == 0) 0 else 1 }
+            val limit = choice.toIntOrNull() ?: return ranked
+            return ranked.filter { it.height in 1..limit } + ranked.filter { it.height == 0 } + ranked.filter { it.height > limit }.sortedBy { it.height }
         }
         fun preferred(ranked: List<MediaSource>, mix: AudioMix?): MediaSource? {
             val best = ranked.firstOrNull { it.supported } ?: return null

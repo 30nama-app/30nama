@@ -1,11 +1,12 @@
 // Profiles keep to themselves: runs the TV app's data code in plain Node, without a browser.
 const fs=require('fs'),path=require('path'),vm=require('vm'),assert=require('assert');
-const mem={},sent=[],js=path.join(__dirname,'..','tizen-app','js');
+let hearts=[];const mem={},sent=[],js=path.join(__dirname,'..','tizen-app','js');
 const localStorage={getItem:k=>k in mem?mem[k]:null,setItem:(k,v)=>{mem[k]=String(v);},removeItem:k=>{delete mem[k];},key:i=>Object.keys(mem)[i],get length(){return Object.keys(mem).length;}};
 const node=()=>({style:{},classList:{add(){},remove(){},toggle(){}},appendChild(){}});
 const box={localStorage,console,setTimeout:(f,ms)=>ms>1000?0:setTimeout(f,ms),clearTimeout,Promise,location:{hostname:'tv',pathname:'/',port:''},document:{hidden:false,documentElement:{},addEventListener(){},getElementById:node,createElement:node},
  fetch:(url,o)=>{const action=url.split('/').pop();sent.push(action+' '+(o&&o.body||''));
-  const result=action==='user_mylist'?{watchlist:{post:[7]},favorite:{post:[]}}:action==='stream'?{continue_watching:{file_id:'9',time:50,duration:100}}:{ok:1};
+  const add=action==='user_list'&&/group=favorite/.test(o.body)&&/post_id=(\d+)/.exec(o.body);if(add)hearts=hearts.includes(+add[1])?hearts.filter(x=>x!==+add[1]):hearts.concat(+add[1]);
+  const result=action==='user_mylist'?{watchlist:{post:[7]},favorite:{post:hearts}}:action==='stream'?{continue_watching:{file_id:'9',time:50,duration:100}}:{ok:1};
   return Promise.resolve({ok:true,status:200,headers:{get:()=>null},text:()=>Promise.resolve(JSON.stringify({success:true,result}))});}};
 box.window=box;vm.createContext(box);
 for(const f of ['config','profiles','i18n','api','progress','catalogue','discover'])vm.runInContext(fs.readFileSync(path.join(js,f+'.js'),'utf8'),box,{filename:f});
@@ -25,7 +26,10 @@ const plain=x=>JSON.parse(JSON.stringify(x)),P=N.profiles;
  await N.lib.toggle('favorite',2,post(2));assert(N.lib.has('favorite',2));assert.equal((await N.lib.list('favorite',1)).posts[0].id,2);
  N.taste.rate(post(2),1);N.wp.keep({post_id:2,file_id:4,time:10,duration:100},{},post(2));assert.equal(N.wp.cw([],[]).posts[0].id,2);
  assert.equal(N.wp.pick(2,{file_id:'9',time:50,duration:100}).file_id,'4','the account position is ignored');
- await N.wp.dismiss(2);assert.equal(N.wp.cw([],[]).posts.length,0);
+ N.ui=N.ui||{};N.progress.save(2,{info:{file_id:4}},10,100,post(2));N.progress.save(4,{info:{file_id:6}},10,100,post(4));N.taste.setWatched(post(4),true);assert.equal(N.progress.history(1).total,2);
+ await N.wp.dismiss(2);assert.equal(N.wp.cw([],[]).posts.length,0);assert.equal(N.wp.started().length,0);
+ await N.wp.dismiss(4);assert.deepEqual(plain(N.progress.history(1).posts.map(p=>p.id)),[4],'removed: as if never played, but a watched title stays in History');assert.equal(N.progress.get(4),null);assert.equal(N.taste.rating(2),1,'the rating stays');
+ N.taste.setWatched(post(4),false);N.progress.forget(4);
  const eps=[1,2,3].map(n=>({info:{file_id:n,season:1,episode:n}})),show=Object.assign(post(3),{options:{is_series:true}}),at=(n,t)=>N.progress.pick(3,{file_id:n,time:t,duration:100},eps,show);
  assert.deepEqual([at(1,50).idx,at(1,50).time],[0,50]);assert.deepEqual([at(1,97).idx,at(1,97).time],[1,0],'a finished episode leads to the next one');assert.equal(at(3,97),null,'nothing after the last one');
  { // Continue watching never loses a title that 30nama did not answer about, or whose last position it never got
@@ -41,6 +45,14 @@ const plain=x=>JSON.parse(JSON.stringify(x)),P=N.profiles;
  await N.lib.ready();assert(N.lib.has('watchlist',7)&&!N.lib.has('favorite',2));
  await N.lib.toggle('favorite',8,post(8));assert(sent.some(s=>/^user_list .*post_id=8/.test(s)),'the first profile still uses 30nama');
  P.use(id);await N.logout();assert.equal(P.id,'');N.setSession({user_session:'x',user_id:6});assert.equal(P.all().length,1,'another account sees none of them');
+ // one opinion per title; love is also 30nama's own Favorites list, where the same call adds and removes
+ const asked=()=>sent.filter(s=>/^user_list .*post_id=9/.test(s)).length;
+ await N.taste.judge(post(9),'love');assert(N.lib.has('favorite',9));assert.equal(N.taste.opinion(9),'love');assert.equal(asked(),1);
+ await N.taste.judge(post(9),'like');assert(!N.lib.has('favorite',9));assert.equal(N.taste.opinion(9),'like');assert.equal(asked(),2);
+ await N.taste.judge(post(9),'nope');assert.equal(asked(),2);assert.equal(N.taste.hidden(post(9)),'title');
+ N.taste.judge(post(9),'love');await N.taste.judge(post(9),'');assert(!N.lib.has('favorite',9),'quick changes end at the last one');assert.equal(N.taste.opinion(9),'');
+ assert.equal(N.taste.opinionOf({r:1,f:1}),'love');
+ hearts=[9];await N.taste.judge(post(9),'love');assert.deepEqual(hearts,[9],'loved on a phone meanwhile: stays in, not taken out');await N.taste.judge(post(9),'');assert.deepEqual(hearts,[]);
  await N.logout();N.setSession({user_session:'t3',user_id:5});assert.equal(P.all().length,2);P.use(id);assert.equal(N.taste.rating(2),1,'signing in again brings them back');
  P.remove(id);assert.equal(P.id,'');assert(!Object.keys(mem).some(k=>k.startsWith('n30.p.')),'a deleted profile leaves nothing');
  console.log('Profiles: pass');process.exit(0);

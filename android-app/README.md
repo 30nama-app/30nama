@@ -34,9 +34,10 @@ Then run `./gradlew :phone:assembleRelease :tv:assembleRelease`. If you publish 
 
 ## How it behaves
 
-- **Quality:** each title starts at the highest quality the account and device support.
+- **Quality:** each title starts at the highest quality the account and device support, or at the one chosen in Settings.
 - **Players:** ExoPlayer first, and VLC when a file cannot be played. Picture in Picture works on phones.
 - **Downloads (phone):** saved copies always play from the device. Protected streams cannot be saved.
+- **Not on the phone yet:** the TV remote, the sync with a TV and the AI features of the iPhone app.
 - **TV screens:** edit them in `tizen-app/`. They are copied here at build time.
 
 ## VLC licence

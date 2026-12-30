@@ -115,7 +115,7 @@ final class VLCEngine: MediaEngine {
         if position > 1 { media.addOption(":start-time=" + String(Int(position))) }
         if source.container == "HLS" && source.adaptive {
             // libVLC 3.0's explicit highest policy avoids a bandwidth-driven downgrade.
-            media.addOption(":adaptive-logic=highest")
+            if source.ceiling > 0 || StartQuality.current != .auto { media.addOption(":adaptive-logic=highest") }
             if source.ceiling > 0 && source.height > 0 { media.addOption(":adaptive-maxheight=" + String(source.height)) }
         }
         player.media = media
@@ -176,10 +176,10 @@ final class VLCEngine: MediaEngine {
         if player.media != nil { player.stop(); player.media = nil }
         ahead?.stop(); ahead = nil
     }
-    func readAhead() -> Double {
-        guard let ahead, started else { return 0 }
-        ahead.update(time: time, duration: duration)
-        return ahead.status.end(duration)
+    func readAhead(waiting: Bool) -> Ready {
+        guard let ahead, started else { return Ready() }
+        ahead.update(time: time, duration: duration, waiting: waiting)
+        return Ready(ahead.status, duration: duration)
     }
 
     private func tracks(ids: [Any], names: [Any]) -> [MediaTrack] {

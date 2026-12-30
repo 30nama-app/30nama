@@ -20,6 +20,7 @@ struct DetailView: View {
     @State private var showQualities = false
     @State private var chosen: (index: Int, source: MediaSource)?
     @State private var removing: [DownloadRecord] = []
+    @State private var forgetting = false
     @State private var refresh = UUID()
     @State private var autoStarted = false
     @State private var stills: [Int: EpisodeStill] = [:]
@@ -64,7 +65,14 @@ struct DetailView: View {
                     if !post.metadata.isEmpty { Text(post.metadata).font(.subheadline).foregroundStyle(.secondary) }
                     if !post.genres.isEmpty { Text(post.genres.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary) }
                     actions
-                    qualities
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) { qualities; PlayOnTV(post: post, style: .pill) }
+                        VStack(alignment: .leading, spacing: 10) { qualities; PlayOnTV(post: post, style: .pill) }
+                    }
+                    if store.listProblem == post.id {
+                        Label(store.tr("Your rating is saved, but your Favorites on 30nama could not be updated.", "نظر شما ذخیره شد، ولی علاقه‌مندی‌های شما در ۳۰نما به‌روز نشد."), systemImage: "exclamationmark.triangle")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    }
                     if let hidden = store.hidden(post) {
                         HStack {
                             Label(hidden.note(store) + store.tr(". It is not suggested.", "؛ پیشنهاد نمی‌شود."), systemImage: "nosign").font(.subheadline).foregroundStyle(.secondary)
@@ -87,8 +95,17 @@ struct DetailView: View {
                     if fetching { ProgressView().frame(maxWidth: .infinity) }
                     if let error { RetryView(message: error) { refresh = UUID() } }
                     if let playbackError { RetryView(message: playbackError) { refresh = UUID() } }
-                    if let resume { ProgressView(value: resume.fraction).tint(Theme.red) }
+                    if store.started(post.id) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if let resume { ProgressView(value: resume.fraction).tint(Theme.red) }
+                            Button { forgetting = true } label: {
+                                Label(store.tr("Remove from Continue Watching", "حذف از ادامه تماشا"), systemImage: "xmark")
+                                    .font(.subheadline).foregroundStyle(.secondary).frame(minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                    }
                     Text(post.plot.value(store.fa)).font(.body)
+                    TitleVerdict(post: post)
                     if !post.cast.isEmpty {
                         Text(store.tr("Cast", "بازیگران")).font(.headline)
                         Text(post.cast.joined(separator: " · ")).foregroundStyle(.secondary)
@@ -114,6 +131,7 @@ struct DetailView: View {
                                     }.frame(minHeight: 52).padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
                                 }.buttonStyle(.plain)
                                     .contextMenu {
+                                        PlayOnTV(post: post, episode: episode)
                                         if let record = savedRecord(episode) {
                                             Button(role: .destructive) { removing = [record] } label: {
                                                 Label(store.tr("Delete Download", "حذف دانلود"), systemImage: "trash")
@@ -150,9 +168,15 @@ struct DetailView: View {
                             isPresented: Binding(get: { !removing.isEmpty }, set: { if !$0 { removing = [] } }), titleVisibility: .visible) {
             Button(store.tr("Delete", "حذف"), role: .destructive) { downloads.remove(removing); removing = [] }
         }
+        .confirmationDialog(store.tr("Remove from Continue Watching?", "از ادامه تماشا حذف شود؟"), isPresented: $forgetting, titleVisibility: .visible) {
+            Button(store.tr("Remove", "حذف"), role: .destructive) { Task { try? await store.dismiss(post) } }
+        } message: {
+            Text(store.tr("As if you never played it: your place is forgotten, and it leaves History and the AI picks. Your rating stays.",
+                          "انگار هرگز پخش نشده: جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما می‌ماند."))
+        }
         .fullScreenCover(item: $playback) { request in PlayerView(request: request, store: store) { playback = nil }.environmentObject(store) }
     }
-    /// What this title is available in. Play itself is not changed: it always starts with the highest.
+    /// What this title is available in. Play itself is not changed: it starts with the quality from Settings.
     @ViewBuilder private var qualities: some View {
         let sources = episodes.indices.contains(resumeIndex) ? episodes[resumeIndex].sources.filter { !$0.url.isFileURL } : []
         if !sources.isEmpty {
@@ -180,19 +204,14 @@ struct DetailView: View {
                     .foregroundStyle(.white).background(Theme.red, in: Capsule())
             }.buttonStyle(.plain).fixedSize()
                 .disabled(waitingToPlay).opacity(waitingToPlay ? 0.5 : 1)
-            Button { Task { await toggle("watchlist") } } label: { ActionIcon(name: watchlist ? "bookmark.fill" : "bookmark", on: watchlist) }
+            Button { Task { await toggleWatchlist() } } label: { ActionIcon(name: watchlist ? "bookmark.fill" : "bookmark", on: watchlist) }
                 .disabled(changing || store.signedIn && !membershipLoaded)
                 .accessibilityLabel(store.tr("Watchlist", "لیست تماشا"))
-            Button { Task { await toggle("favorite") } } label: { ActionIcon(name: favorite ? "heart.fill" : "heart", on: favorite) }
-                .disabled(changing || store.signedIn && !membershipLoaded)
-                .accessibilityLabel(store.tr("Favorites", "علاقه‌مندی‌ها"))
+            RateButton(post: post, listed: $favorite)
             if store.signedIn || post.freeDownload {
                 Button { showDownloads = true } label: { ActionIcon(name: "arrow.down.to.line", on: false) }
                     .accessibilityLabel(store.tr("Download", "دانلود"))
             }
-            let liked = (store.taste.marks[post.id]?.rating ?? 0) > 0
-            Button { store.rate(post, liked ? 0 : 1) } label: { ActionIcon(name: liked ? "hand.thumbsup.fill" : "hand.thumbsup", on: liked) }
-                .accessibilityLabel(liked ? store.tr("Remove Like", "حذف پسند") : store.tr("I Like This", "دوستش دارم"))
             Button {
                 store.setWatched(post, !store.isWatched(post.id))
                 withAnimation { wording = store.isWatched(post.id) ? store.tr("Watched", "دیده شده") : store.tr("Not watched", "دیده نشده") }
@@ -209,8 +228,6 @@ struct DetailView: View {
                 guard wording != nil, (try? await Task.sleep(for: .seconds(2))) != nil else { return }
                 withAnimation { wording = nil }
             }
-            Menu { HideButtons(post: post) } label: { ActionIcon(name: "nosign", on: store.hidden(post) != nil) }
-                .accessibilityLabel(store.tr("Don't Show", "نشان نده"))
             Spacer(minLength: 0)
         }.buttonStyle(.plain)
     }
@@ -270,13 +287,13 @@ struct DetailView: View {
             playback = PlaybackRequest(post: post, catalogue: result, index: chosen, position: position, source: source)
         } catch { playbackError = error.localizedDescription }
     }
-    private func toggle(_ group: String) async {
+    private func toggleWatchlist() async {
         guard store.signedIn else { store.loginPresented = true; return }
         changing = true
         defer { changing = false }
         do {
-            try await store.setListed(post, group: group, on: group == "watchlist" ? !watchlist : !favorite)
-            if group == "watchlist" { watchlist.toggle() } else { favorite.toggle() }
+            try await store.setListed(post, group: "watchlist", on: !watchlist)
+            watchlist.toggle()
         } catch { self.error = error.localizedDescription }
     }
 }
@@ -316,8 +333,8 @@ private struct QualityPickerView: View {
                         }
                     }
                 } footer: {
-                    Text(store.tr("Play always starts with the highest. A quality chosen here is used this time only.",
-                                  "دکمهٔ پخش همیشه با بالاترین کیفیت شروع می‌کند. کیفیتی که اینجا انتخاب کنید فقط برای همین بار است."))
+                    Text(store.tr("Play starts with the quality chosen in Settings. One chosen here is used this time only.",
+                                  "دکمهٔ پخش با کیفیتی که در تنظیمات انتخاب شده شروع می‌کند. کیفیتی که اینجا انتخاب کنید فقط برای همین بار است."))
                 }
             }
             .navigationTitle(store.tr("Quality", "کیفیت"))
@@ -347,42 +364,85 @@ struct ActionIcon: View {
     }
 }
 
-/// Shared by the title page and the long-press menu on posters.
-struct RateButtons: View {
+/// One button for what you think of a title. It opens three choices; pressing the current one again takes it back.
+struct RateButton: View {
+    @EnvironmentObject private var store: AppStore
+    let post: Post
+    /// The title is in 30nama's Favorites.
+    @Binding var listed: Bool
+    @State private var open = false
+    private var opinion: Opinion? { store.opinion(post.id, listed: listed) }
+    var body: some View {
+        Button { open = true } label: { ActionIcon(name: opinion.map { $0.icon + ".fill" } ?? "hand.thumbsup", on: opinion != nil) }
+            .accessibilityLabel(store.tr("Rate", "نظر شما")).accessibilityValue(opinion?.name(store) ?? "")
+            .sensoryFeedback(.selection, trigger: opinion)
+            .popover(isPresented: $open, arrowEdge: .bottom) {
+                VStack(spacing: 14) {
+                    HStack(alignment: .top, spacing: 6) { ForEach(Opinion.allCases, id: \.self) { choice($0) } }
+                    if !(post.genreSlugs ?? []).isEmpty {
+                        Divider()
+                        Menu { GenreButtons(post: post) } label: {
+                            Label(store.tr("Hide a Genre", "پنهان کردن یک ژانر"), systemImage: "nosign").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 30)
+                        }
+                    }
+                }
+                .padding(16).fixedSize(horizontal: true, vertical: true)
+                .presentationCompactAdaptation(.popover)
+                .environment(\.layoutDirection, store.fa ? .rightToLeft : .leftToRight)
+            }
+    }
+    private func choice(_ value: Opinion) -> some View {
+        let on = opinion == value
+        return Button {
+            store.rate(post, on ? nil : value)
+            listed = false // from here on this device's own answer counts
+            open = false
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: on ? value.icon + ".fill" : value.icon).font(.system(size: 22, weight: .semibold))
+                    .foregroundStyle(.white).frame(width: 54, height: 54)
+                    .background(on ? Theme.red : .white.opacity(0.12), in: Circle())
+                Text(value.name(store)).font(.caption.weight(on ? .semibold : .regular)).multilineTextAlignment(.center).lineLimit(2)
+            }.frame(width: 84).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// The same three choices in the long-press menu on posters.
+struct RateMenu: View {
     @EnvironmentObject private var store: AppStore
     let post: Post
     var body: some View {
-        let rating = store.taste.marks[post.id]?.rating ?? 0
-        Button { store.rate(post, rating > 0 ? 0 : 1) } label: {
-            Label(rating > 0 ? store.tr("Remove Like", "حذف پسند") : store.tr("I Like This", "دوستش دارم"), systemImage: rating > 0 ? "arrow.uturn.backward" : "hand.thumbsup")
+        ForEach([Opinion.love, .like, .dislike], id: \.self) { value in
+            Toggle(isOn: Binding { store.opinion(post.id) == value } set: { store.rate(post, $0 ? value : nil) }) {
+                Label(value.name(store), systemImage: value.icon)
+            }
         }
     }
 }
 
-/// "Don't Show": this title or one of its genres. The same menu brings them back.
-struct HideButtons: View {
+/// Hides a whole genre, or brings it back.
+struct GenreMenu: View {
     @EnvironmentObject private var store: AppStore
     let post: Post
-    private var genres: [(slug: String, name: String)] {
-        let slugs = post.genreSlugs ?? []
-        return slugs.enumerated().map { ($1, slugs.count == post.genres.count ? post.genres[$0] : $1) }
-    }
     var body: some View {
-        let hidden = (store.taste.marks[post.id]?.rating ?? 0) < 0
-        Button { store.rate(post, hidden ? 0 : -1) } label: {
-            Label(hidden ? store.tr("Show This Title Again", "این عنوان را دوباره نشان بده") : store.tr("Don't Show This Title", "این عنوان را نشان نده"),
-                  systemImage: hidden ? "arrow.uturn.backward" : "nosign")
+        if !(post.genreSlugs ?? []).isEmpty {
+            Menu { GenreButtons(post: post) } label: { Label(store.tr("Hide a Genre", "پنهان کردن یک ژانر"), systemImage: "nosign") }
         }
-        if !genres.isEmpty {
-            Menu {
-                ForEach(genres, id: \.slug) { genre in
-                    let hidden = store.genreHidden(genre.slug)
-                    Button { store.hideGenre(genre.slug, genre.name, !hidden) } label: {
-                        Label(hidden ? store.tr("Show \(genre.name) Again", "\(genre.name) دوباره نشان داده شود") : store.tr("Hide All \(genre.name)", "همهٔ \(genre.name) را پنهان کن"),
-                              systemImage: hidden ? "arrow.uturn.backward" : "nosign")
-                    }
-                }
-            } label: { Label(store.tr("Don't Show a Genre", "یک ژانر را نشان نده"), systemImage: "square.grid.2x2") }
+    }
+}
+
+struct GenreButtons: View {
+    @EnvironmentObject private var store: AppStore
+    let post: Post
+    var body: some View {
+        let slugs = post.genreSlugs ?? []
+        ForEach(Array(slugs.enumerated()), id: \.element) { index, slug in
+            let name = slugs.count == post.genres.count ? post.genres[index] : slug, hidden = store.genreHidden(slug)
+            Button { store.hideGenre(slug, name, !hidden) } label: {
+                Label(hidden ? store.tr("Show \(name) Again", "\(name) دوباره نشان داده شود") : store.tr("Hide All \(name)", "همهٔ \(name) را پنهان کن"),
+                      systemImage: hidden ? "arrow.uturn.backward" : "nosign")
+            }
         }
     }
 }

@@ -6,8 +6,8 @@ enum class EngineKind(val label: String) { EXO("ExoPlayer"), VLC("VLC") }
 
 data class MediaTrack(val id: String, val name: String, val language: String = "", val codec: String = "")
 
-/** One thing to play. `ceiling` limits an adaptive stream, in bits per second; 0 means its best quality. */
-data class MediaRequest(val url: String, val hls: Boolean, val adaptive: Boolean = false, val ceiling: Int = 0, val height: Int = 0) {
+/** One thing to play. `ceiling` limits an adaptive stream, in bits per second; 0 means its best quality. `free` lets the player follow the connection. */
+data class MediaRequest(val url: String, val hls: Boolean, val adaptive: Boolean = false, val ceiling: Int = 0, val height: Int = 0, val free: Boolean = false) {
     val local get() = !url.startsWith("http")
 }
 
