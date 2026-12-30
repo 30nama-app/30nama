@@ -100,7 +100,8 @@ enum AskOpenAI {
         """
     /// Whether the viewer lets OpenAI know their taste.
     static let tasteKey = "ask-taste"
-    static var usesTaste: Bool { UserDefaults.standard.object(forKey: tasteKey) as? Bool ?? true }
+    /// Each profile has its own answer, shared with the TV. Before that, one for the whole device counts.
+    static var usesTaste: Bool { AppStore.shared.mine.taste?.on ?? UserDefaults.standard.object(forKey: tasteKey) as? Bool ?? true }
     /// Sol chooses titles, where a better answer matters most. Luna, which costs a small part of that, describes a title and a taste.
     enum Model: String { case sol = "gpt-6.2-sol", luna = "gpt-6-luna" }
     private static let http: URLSession = {
@@ -195,7 +196,8 @@ enum AskOpenAI {
         line("Loved", marks.filter { $0.opinion == .love }.map(\.post) + Discover.shared.favorites(store).filter { !rated.contains($0.id) }, 50)
         line("Liked", marks.filter { $0.opinion == .like }.map(\.post), 50)
         line("Watched and disliked", marks.filter { $0.opinion == .dislike && seen($0) }.map(\.post), 30)
-        line("Not interested in", marks.filter { $0.opinion == .dislike && !seen($0) }.map(\.post), 30)
+        line("Not interested in", marks.filter { $0.opinion == .dislike && !seen($0) }.map(\.post)
+             + (store.taste.titles ?? [:]).values.sorted { $0.date > $1.date }.map(\.post).filter { !ended.contains($0.id) && !store.isWatched($0.id) }, 30)
         line("Watched to the end", marks.filter(\.watched).map(\.post) + history.filter(done).map(\.post), 80)
         line("Watching now or watched in part", history.filter { !done($0) && !early($0) }.map(\.post), 25)
         line("Stopped early", history.filter(early).map(\.post), 15)
@@ -271,7 +273,7 @@ struct PickRail: View {
     @ObservedObject private var key = AskKey.shared
     @ObservedObject private var picker = PickMaker.shared
     /// What was watched or hidden since then is left out.
-    private var items: [PickList.Item] { (store.picks?.items ?? []).filter { store.hidden($0.post) == nil && !store.isWatched($0.post.id) } }
+    private var items: [PickList.Item] { (store.picks?.items ?? []).filter { !store.unwanted($0.post) && !store.isWatched($0.post.id) } }
     var body: some View {
         let items = items
         if !items.isEmpty || key.saved {
@@ -375,13 +377,13 @@ final class AskModel: ObservableObject {
     /// Earlier questions of this screen, so that "something shorter" is understood.
     private var talk: [(question: String, titles: [String])] = []
     private var task: Task<Void, Never>?
-    private var viewer: String?
+    private var viewer: String?, shown: Date?
 
-    /// Shows what this profile asked last.
+    /// Shows what this profile asked last, here or on the TV.
     func open(_ store: AppStore) {
-        guard viewer != store.viewer else { return }
-        reset(); viewer = store.viewer
-        guard let chat = store.mine.chat else { return }
+        guard viewer != store.viewer || shown != store.mine.chat?.date && !thinking && !looking else { return }
+        reset(); viewer = store.viewer; shown = store.mine.chat?.date
+        guard let chat = store.mine.chat, !chat.items.isEmpty else { return }
         asked = chat.question; ideas = chat.items.map { Idea(post: $0.post, reason: $0.reason) }; talk = chat.talk.map { ($0.question, $0.titles) }
     }
     func ask(_ text: String, _ store: AppStore) {
@@ -403,8 +405,8 @@ final class AskModel: ObservableObject {
                     do { match = try await Discover.shared.lookup(item.listed, store) } catch { failure = error }
                     guard !Task.isCancelled else { return }
                     guard let post = match else { continue }
-                    // OpenAI gets only the latest titles, so the rest is checked here. Something hidden shows only when it was asked for by itself.
-                    if want == "new" && store.isWatched(post.id) || store.hidden(post) != nil && !(want == "one" && place == 0) { known += 1; continue }
+                    // OpenAI gets only the latest titles, so the rest is checked here. Something hidden or disliked shows only when it was asked for by itself.
+                    if want == "new" && store.isWatched(post.id) || store.unwanted(post) && !(want == "one" && place == 0) { known += 1; continue }
                     if !ideas.contains(where: { $0.id == post.id }) { withAnimation { ideas.append(Idea(post: post, reason: item.reason)) } }
                 }
                 if ideas.isEmpty { error = failure != nil ? store.tr("Could not check what 30nama has. Try again in a moment.", "بررسی 30nama انجام نشد. کمی بعد دوباره امتحان کنید.")
@@ -413,10 +415,17 @@ final class AskModel: ObservableObject {
             guard !Task.isCancelled else { return }
             thinking = false; looking = false
             guard viewer == store.viewer, !ideas.isEmpty else { return }
-            store.change { $0.chat = .init(question: question, items: ideas.map { .init(post: $0.post, reason: $0.reason) }, talk: talk.map { .init(question: $0.question, titles: $0.titles) }) }
+            let now = Date()
+            shown = now
+            store.change { $0.chat = .init(question: question, items: ideas.map { .init(post: $0.post, reason: $0.reason) }, talk: talk.map { .init(question: $0.question, titles: $0.titles) }, date: now) }
         }
     }
-    func restart(_ store: AppStore) { reset(); viewer = store.viewer; store.change { $0.chat = nil } }
+    func restart(_ store: AppStore) {
+        reset(); viewer = store.viewer
+        let now = Date()
+        shown = now
+        store.change { $0.chat = .init(question: "", items: [], talk: [], date: now) }
+    }
     private func reset() { task?.cancel(); talk = []; ideas = []; error = nil; asked = ""; thinking = false; looking = false }
 
     private static func suggest(_ question: String, about: String, talk: [(question: String, titles: [String])], persian: Bool) async throws -> (found: [AskOpenAI.Idea], want: String) {
@@ -459,58 +468,70 @@ struct AskView: View {
     @State var text: String
     @State private var began = false
     @FocusState private var typing: Bool
-    private var examples: [String] {
-        store.fa ? ["یک فیلم کوتاه و خنده‌دار برای امشب", "شبیه Interstellar ولی آرام‌تر", "سریال جنایی که در اسکاندیناوی می‌گذرد", "همان فیلمی که مردی هر روز را دوباره زندگی می‌کند", "برای دیدن با بچه‌ها، بدون صحنهٔ ترسناک"]
-            : ["A short funny film for tonight", "Like Interstellar, but calmer", "A crime series set in Scandinavia", "The one where a man lives the same day again", "For the whole family, nothing scary"]
-    }
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                if !key.saved { AskKeyForm().padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 14)) }
-                else {
-                    HStack(alignment: .bottom, spacing: 10) {
-                        TextField(model.asked.isEmpty ? store.tr("What do you feel like watching?", "دوست دارید چه ببینید؟") : store.tr("Change it: shorter, older, no horror…", "تغییرش دهید: کوتاه‌تر، قدیمی‌تر…"), text: $text, axis: .vertical)
-                            .lineLimit(1...5).focused($typing).submitLabel(.search).padding(.vertical, 12)
-                            .onChange(of: text) { _, new in if new.contains("\n") { text = new.replacingOccurrences(of: "\n", with: ""); ask() } }
-                        Button(action: ask) { Image(systemName: "arrow.up").font(.headline).foregroundStyle(.white).frame(width: 36, height: 36).background(Theme.red, in: Circle()) }
-                            .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || model.thinking).padding(.bottom, 5)
-                            .accessibilityLabel(store.tr("Ask", "بپرس"))
-                    }.padding(.leading, 16).padding(.trailing, 6).background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
-                    if model.asked.isEmpty {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text(store.tr("For example", "برای نمونه")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            ForEach(examples, id: \.self) { example in
-                                Button { text = example; ask() } label: {
-                                    Text(example).font(.subheadline).multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 10)
-                                        .background(.white.opacity(0.08), in: Capsule()).contentShape(Capsule())
-                                }.buttonStyle(.plain)
-                            }
-                            Text(store.tr("To speak, tap the microphone on the keyboard.", "برای گفتن، میکروفون صفحه‌کلید را بزنید.")).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
-                        }
-                    } else {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(model.asked).font(.title3.bold())
-                            Spacer()
-                            Button(store.tr("New", "تازه")) { model.restart(store); text = ""; typing = true }
-                        }
-                    }
-                }
-                if model.thinking { HStack(spacing: 12) { ProgressView(); Text(store.tr("Thinking of titles…", "در حال فکر کردن…")).foregroundStyle(.secondary) } }
-                ForEach(model.ideas) { idea in row(idea) }
-                if model.looking { HStack(spacing: 12) { ProgressView(); Text(store.tr("Checking what 30nama has…", "در حال بررسی 30nama…")).foregroundStyle(.secondary) } }
-                if let error = model.error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
-            }.padding(16)
-        }
+        ScrollView { AskPanel(text: $text, typing: $typing).padding(16) }
         .scrollDismissesKeyboard(.interactively)
         .navigationTitle(store.tr("Ask", "بپرسید")).navigationBarTitleDisplayMode(.inline)
         .onAppear {
             model.open(store)
             guard !began, key.saved else { return }
             began = true
-            if !text.isEmpty { model.restart(store); ask() } else if model.asked.isEmpty { typing = true }
+            if !text.isEmpty { let question = text; text = ""; model.restart(store); model.ask(question, store) } else if model.asked.isEmpty { typing = true }
         }
     }
-    private func ask() { typing = false; let question = text; text = ""; model.ask(question, store) }
+}
+
+/// The question and its answer: on the Ask page, and in the TV remote, where every title has a play button for the TV.
+struct AskPanel: View {
+    @EnvironmentObject private var store: AppStore
+    @ObservedObject private var key = AskKey.shared
+    @ObservedObject private var model = AskModel.shared
+    @Binding var text: String
+    var typing: FocusState<Bool>.Binding
+    var remote = false
+    private var examples: [String] {
+        store.fa ? ["یک فیلم کوتاه و خنده‌دار برای امشب", "شبیه Interstellar ولی آرام‌تر", "سریال جنایی که در اسکاندیناوی می‌گذرد", "همان فیلمی که مردی هر روز را دوباره زندگی می‌کند", "برای دیدن با بچه‌ها، بدون صحنهٔ ترسناک"]
+            : ["A short funny film for tonight", "Like Interstellar, but calmer", "A crime series set in Scandinavia", "The one where a man lives the same day again", "For the whole family, nothing scary"]
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 20) {
+            if !key.saved { AskKeyForm().padding(16).background(Theme.card, in: RoundedRectangle(cornerRadius: 14)) }
+            else {
+                HStack(alignment: .bottom, spacing: 10) {
+                    TextField(model.asked.isEmpty ? store.tr("What do you feel like watching?", "دوست دارید چه ببینید؟") : store.tr("Change it: shorter, older, no horror…", "تغییرش دهید: کوتاه‌تر، قدیمی‌تر…"), text: $text, axis: .vertical)
+                        .lineLimit(1...5).focused(typing).submitLabel(.search).padding(.vertical, 12)
+                        .onChange(of: text) { _, new in if new.contains("\n") { text = new.replacingOccurrences(of: "\n", with: ""); ask() } }
+                    Button(action: ask) { Image(systemName: "arrow.up").font(.headline).foregroundStyle(.white).frame(width: 36, height: 36).background(Theme.red, in: Circle()) }
+                        .disabled(text.trimmingCharacters(in: .whitespaces).isEmpty || model.thinking).padding(.bottom, 5)
+                        .accessibilityLabel(store.tr("Ask", "بپرس"))
+                }.padding(.leading, 16).padding(.trailing, 6).background(Theme.card, in: RoundedRectangle(cornerRadius: 24))
+                if model.asked.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(store.tr("For example", "برای نمونه")).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(examples, id: \.self) { example in
+                            Button { text = example; ask() } label: {
+                                Text(example).font(.subheadline).multilineTextAlignment(.leading).padding(.horizontal, 14).padding(.vertical, 10)
+                                    .background(.white.opacity(0.08), in: Capsule()).contentShape(Capsule())
+                            }.buttonStyle(.plain)
+                        }
+                        Text(store.tr("To speak, tap the microphone on the keyboard.", "برای گفتن، میکروفون صفحه‌کلید را بزنید.")).font(.footnote).foregroundStyle(.secondary).padding(.top, 6)
+                    }
+                } else {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(model.asked).font(.title3.bold())
+                        Spacer()
+                        Button(store.tr("New", "تازه")) { model.restart(store); text = ""; typing.wrappedValue = true }
+                    }
+                }
+            }
+            if model.thinking { HStack(spacing: 12) { ProgressView(); Text(store.tr("Thinking of titles…", "در حال فکر کردن…")).foregroundStyle(.secondary) } }
+            ForEach(model.ideas) { idea in row(idea) }
+            if model.looking { HStack(spacing: 12) { ProgressView(); Text(store.tr("Checking what 30nama has…", "در حال بررسی 30nama…")).foregroundStyle(.secondary) } }
+            if let error = model.error { Label(error, systemImage: "exclamationmark.circle").foregroundStyle(.secondary) }
+        }
+        .task(id: store.viewer) { model.open(store) }
+    }
+    private func ask() { typing.wrappedValue = false; let question = text; text = ""; model.ask(question, store) }
     private func row(_ idea: AskModel.Idea) -> some View {
         HStack(spacing: 14) {
             NavigationLink(value: idea.post) {
@@ -525,7 +546,7 @@ struct AskView: View {
                     Spacer(minLength: 0)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain)
-            PlayOnTV(post: idea.post, style: .icon)
+            if remote { PlayBadge(post: idea.post, size: 44) } else { PlayOnTV(post: idea.post, style: .icon) }
         }
     }
 }
@@ -563,7 +584,6 @@ struct AskKeyForm: View {
 struct AskKeyView: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var key = AskKey.shared
-    @AppStorage(AskOpenAI.tasteKey) private var usesTaste = true
     var body: some View {
         Form {
             if key.saved {
@@ -575,7 +595,7 @@ struct AskKeyView: View {
                 }
             } else { Section { AskKeyForm().padding(.vertical, 6) } }
             Section {
-                Toggle(store.tr("Use My Taste", "استفاده از سلیقهٔ من"), isOn: $usesTaste)
+                Toggle(store.tr("Use My Taste", "استفاده از سلیقهٔ من"), isOn: Binding { AskOpenAI.usesTaste } set: { on in store.change { $0.taste = .init(on: on, date: Date()) } })
             } footer: {
                 Text(store.tr("Answers and the picks on Home then follow what this profile loved, liked, disliked and watched, on the TV too after a sync. Only names of titles are sent to OpenAI, never your account or profile name. Without it there are no new picks.",
                               "پاسخ‌ها و پیشنهادهای خانه بر پایهٔ عنوان‌هایی است که این پروفایل دوست دارد، دوست ندارد یا دیده است، و بعد از همگام‌سازی، تلویزیون هم حساب می‌شود. فقط نام عنوان‌ها برای OpenAI فرستاده می‌شود، نه حساب یا نام پروفایل شما. بدون آن پیشنهاد تازه‌ای در خانه نیست."))

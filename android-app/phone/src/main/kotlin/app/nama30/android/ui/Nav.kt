@@ -21,8 +21,12 @@ import kotlinx.coroutines.cancel
 
 enum class Tab(val icon: Int, private val en: String, private val fa: String) {
     HOME(R.drawable.ic_home, "Home", "خانه"), BROWSE(R.drawable.ic_grid_view, "Browse", "مرور"), SEARCH(R.drawable.ic_search, "Search", "جستجو"),
-    LIBRARY(R.drawable.ic_bookmark, "My List", "فهرست من"), SETTINGS(R.drawable.ic_settings, "Settings", "تنظیمات");
+    TV(R.drawable.ic_tv, "TV", "تلویزیون"), LIBRARY(R.drawable.ic_bookmark, "My List", "فهرست من"), SETTINGS(R.drawable.ic_settings, "Settings", "تنظیمات");
     fun title(store: AppStore) = store.tr(en, fa)
+    companion object {
+        /** A phone has room for five; Settings is behind the gear at the top there. */
+        val bar = entries.filter { it != SETTINGS }
+    }
 }
 
 /** Every page below a tab. */
@@ -37,6 +41,11 @@ sealed interface Screen {
     data object Watched : Screen
     data object Taste : Screen
     data object Downloads : Screen
+    data class Ask(val text: String) : Screen
+    data object AI : Screen
+    data object AskKey : Screen
+    data object TV : Screen
+    data object Settings : Screen
 }
 
 /** Pages that cover everything until they are closed. */
@@ -70,6 +79,12 @@ object Nav {
     /** Choosing the open tab again goes back to its first page. */
     fun select(new: Tab) {
         if (new == tab) while (stack.size > 1) back() else tab = new
+    }
+    /** The first page of a tab, whatever was open. */
+    fun home(new: Tab) {
+        overlay = null
+        tab = new
+        while (stack.size > 1) back()
     }
     /** Another account starts again from the first page. */
     fun reset() {

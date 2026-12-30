@@ -11,15 +11,18 @@ struct AIMine: Codable, Equatable {
     /// "Will I like it?" for one title. A score of 0 means that nothing is known about the viewer.
     struct Verdict: Codable, Equatable { var date: Date, score: Int, why: String, feel: String, story: String, world: String, suits: String, sure: Bool, sources: [String] }
     struct Turn: Codable, Equatable { var question: String, titles: [String] }
-    /// The last question and its answer. Not shared with the TV.
-    struct Chat: Codable, Equatable { var question: String, items: [PickList.Item], talk: [Turn] }
+    /// The last question and its answer. An empty question means that it was closed.
+    struct Chat: Codable, Equatable { var question: String, items: [PickList.Item], talk: [Turn], date: Date? }
+    /// Whether this person's taste may be used.
+    struct Choice: Codable, Equatable { var on: Bool, date: Date }
     var words: Words?
     var portrait: Portrait?
     var verdicts: [String: Verdict] = [:]
     var chat: Chat?
+    var taste: Choice?
 
     /// When something here last changed that the TV should have too.
-    var newest: Date? { ([words?.date, portrait?.date] + verdicts.values.map(\.date)).compactMap { $0 }.max() }
+    var newest: Date? { ([words?.date, portrait?.date, chat?.date, taste?.date] + verdicts.values.map(\.date)).compactMap { $0 }.max() }
 
     mutating func trim() {
         for old in verdicts.sorted(by: { $0.value.date > $1.value.date }).dropFirst(300) { verdicts[old.key] = nil }
@@ -46,14 +49,19 @@ struct AIMine: Codable, Equatable {
                           world: text(value["world"], 900), suits: text(value["suits"], 900), sure: value["sure"].truth, sources: short ? links(value["src"].array.map(\.text)) : sources)
         return new.feel.isEmpty && new.story.isEmpty ? nil : new
     }
-    func wire(_ ms: (Date) -> Int64) -> [String: Any] {
+    func wire(_ ms: (Date) -> Int64, card: (Post) -> [String: Any]) -> [String: Any] {
         var out: [String: Any] = [:], said: [String: Any] = [:]
         if let words { out["w"] = ["s": words.text, "t": ms(words.date)] as [String: Any] }
         if let portrait { out["k"] = ["t": ms(portrait.date), "head": portrait.headline, "sum": portrait.summary, "likes": portrait.likes, "avoids": portrait.avoids, "odd": portrait.surprise] as [String: Any] }
-        for (id, v) in verdicts.sorted(by: { $0.value.date > $1.value.date }).prefix(60) {
+        for (id, v) in verdicts.sorted(by: { $0.value.date > $1.value.date }).prefix(150) {
             said[id] = ["t": ms(v.date), "s": v.score, "why": v.why, "feel": v.feel, "story": v.story, "world": v.world, "suits": v.suits, "sure": v.sure, "src": v.sources] as [String: Any]
         }
         out["v"] = said
+        if let taste { out["o"] = ["v": taste.on, "t": ms(taste.date)] as [String: Any] }
+        if let chat, let date = chat.date {
+            out["c"] = ["t": ms(date), "q": chat.question, "talk": chat.talk.map { ["q": $0.question, "a": $0.titles] as [String: Any] },
+                        "items": chat.items.map { ["p": card($0.post), "w": $0.reason] as [String: Any] }] as [String: Any]
+        }
         return out
     }
     /// Takes over what is newer on the TV.
@@ -68,6 +76,12 @@ struct AIMine: Codable, Equatable {
         if let at = newer(value["k"], portrait?.date), let new = Self.portrait(value["k"], at, short: true) { portrait = new }
         for (id, item) in value["v"].object {
             if let at = newer(item, verdicts[id]?.date), let new = Self.verdict(item, at, short: true) { verdicts[id] = new }
+        }
+        let choice = value["o"], talk = value["c"]
+        if let at = newer(choice, taste?.date), !choice["v"].isNull { taste = Choice(on: choice["v"].truth, date: at) }
+        if let at = newer(talk, chat?.date) {
+            chat = Chat(question: Self.text(talk["q"], 500), items: talk["items"].array.prefix(12).compactMap { item in Post(item["p"]).map { PickList.Item(post: $0, reason: Self.text(item["w"], 240)) } },
+                        talk: talk["talk"].array.suffix(4).map { Turn(question: Self.text($0["q"], 500), titles: $0["a"].array.prefix(12).map(\.text)) }, date: at)
         }
         return self != was
     }

@@ -18,6 +18,8 @@ class Net(private val agent: String, private val tell: (String, JSONObject) -> U
     private val open = OkHttpClient.Builder().connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
     /** For 30nama: a redirect could carry the account to another server. */
     private val strict = open.newBuilder().followRedirects(false).followSslRedirects(false).build()
+    /** OpenAI thinks for up to two minutes before it answers. */
+    private val patient = strict.newBuilder().readTimeout(125, TimeUnit.SECONDS).build()
     private val calls = ConcurrentHashMap<String, Call>()
     private val answers = ConcurrentHashMap<String, Response>()
     private val timer = Executors.newSingleThreadScheduledExecutor()
@@ -32,7 +34,7 @@ class Net(private val agent: String, private val tell: (String, JSONObject) -> U
                 .apply { headers.keys().forEach { header(it, headers.getString(it)) } }.build()
         } catch (_: Exception) { return fail("Unreadable address") }
         if (!request.url.isHttps) return fail("Only secure addresses")
-        val call = (if (message.optBoolean("strict")) strict else open).newCall(request)
+        val call = (if (request.url.host == "api.openai.com") patient else if (message.optBoolean("strict")) strict else open).newCall(request)
         calls[id] = call
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

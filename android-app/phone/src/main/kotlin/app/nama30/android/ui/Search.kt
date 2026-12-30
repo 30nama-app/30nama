@@ -38,7 +38,9 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.nama30.android.AppLinks
 import app.nama30.android.R
+import app.nama30.android.ask.AskCard
 import app.nama30.android.core.AppStore
 import app.nama30.android.core.J
 import app.nama30.android.core.Post
@@ -249,6 +251,7 @@ fun SearchPage() {
     val store = LocalStore.current
     val model = held("search") { SearchModel(store, it.scope) }
     LaunchedEffect(model.term, store.language) { model.show() }
+    LaunchedEffect(AppLinks.query) { AppLinks.query?.let { model.query = it; AppLinks.query = null } } // from a shared link
     Column(Modifier.fillMaxSize()) {
         SearchField(model.query, store.tr("Movies, series, people", "فیلم، سریال، افراد"), Modifier.padding(horizontal = 16.dp),
             { if (model.term.isNotEmpty()) store.rememberSearch(model.term) }) { model.query = it }
@@ -257,13 +260,20 @@ fun SearchPage() {
             if (model.names.isNotEmpty()) wide { Names(model) }
         }) {
             when {
+                error != null -> Retry(error) { if (model.results.isEmpty()) model.load() else model.next() }
+                model.results.isEmpty() -> if (model.loading) Loading() else {
+                    Empty(store.tr("No matching titles", "عنوانی یافت نشد"), R.drawable.ic_search)
+                    AskCard(Modifier.padding(bottom = 12.dp), model.term)
+                    AdvancedSearchCard()
+                }
+                model.page < model.pages -> MoreLoader(model.grid, model.loading) { model.next() }
                 model.loading -> Loading()
-                error != null -> Retry(error) { model.load() }
-                model.results.isEmpty() -> { Empty(store.tr("No matching titles", "عنوانی یافت نشد"), R.drawable.ic_search); AdvancedSearchCard() }
-                model.page < model.pages -> QuietButton(store.tr("Load More", "نمایش بیشتر")) { model.next() }
             }
         } else LazyColumn(Modifier.fillMaxSize(), model.list, PaddingValues(bottom = 24.dp)) {
-            item { AdvancedSearchCard(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) }
+            item {
+                AskCard(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp))
+                AdvancedSearchCard(Modifier.padding(horizontal = 16.dp, vertical = 12.dp))
+            }
             if (store.data.recentSearches.isNotEmpty()) {
                 item {
                     Row(Modifier.padding(start = 16.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {

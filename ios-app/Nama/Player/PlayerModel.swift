@@ -610,6 +610,8 @@ final class PlayerModel: ObservableObject {
         guard !closed else { return }
         closed = true
         report(final: true)
+        // Left during the credits of the last episode: the series is done.
+        if post.isSeries, !loading, !offline, !partial, index == episodes.count - 1, engine.duration > 0, engine.time / engine.duration >= 0.9, !store.isWatched(post.id) { store.setWatched(post, true) }
         generation = UUID()
         loadTask?.cancel(); subtitleTask?.cancel(); ticker?.cancel(); checkTask?.cancel(); choicesTask?.cancel()
         observers.forEach { $0.cancel() }

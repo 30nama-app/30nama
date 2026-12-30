@@ -144,9 +144,21 @@
     });
   };
 
+  // 30nama answers a search with an apostrophe in it with a server error, and finds names by any part of them.
+  // So it is asked for the longest part without one: "s Speech" finds The King's Speech. Same in the iPhone app (Provider.swift).
+  api.searchable = function (q) {
+    var parts = String(q).split(/['\u2019\u2018\u02bc`\u00b4"\u201c\u201d]/), best = '', most = -1;
+    if (parts.length < 2) return q;
+    parts.forEach(function (s) {
+      s = s.trim(); var n = s.replace(/^(the|an?)\s+/i, '').length;
+      if (n >= most) { most = n; best = s; } // of two equal parts the later one says more
+    });
+    return best || q;
+  };
   // Generic action. Resolves with envelope; rejects on network errors.
   api.call = function (name, params, opts) {
-    var token = tokenNow();
+    var token = tokenNow(), k, p;
+    if (name === 'search' && params && params.query) { p = {}; for (k in params) p[k] = params[k]; p.query = api.searchable(params.query); params = p; }
     return api.sched(name, params, opts).then(function (j) {
       if (token !== tokenNow()) throw new Error('Session changed');
       if (j && !j.success && /login required/i.test(j.msg || '') && token) {
@@ -538,12 +550,12 @@
     N.session = { token: user.user_session, user: profile };
     N.store.set('session', N.session); N.profiles.adopt();
     if (!prev) N.profiles.leave();
-    if (prev !== user.user_session) N.profiles.main(function () { api.dropUser(); lib.clear(); wp.clear(); if (N.progress) N.progress.clear(); N.store.del('recentSearches'); }); // the boot-time profile refresh keeps the same token: nothing to forget
+    if (prev !== user.user_session) N.profiles.main(function () { api.dropUser(); lib.clear(); wp.clear(); if (N.progress) N.progress.clear(); N.store.del('recentSearches'); N.store.del('searchLog'); }); // the boot-time profile refresh keeps the same token: nothing to forget
   };
   N.logout = function (silent) {
     var token = tokenNow();
     var p = token && !silent ? api.raw(api.host, api.key, 'logout', {}, token).catch(function () {}) : Promise.resolve();
-    N.profiles.leave(); N.session = null; N.store.del('session'); N.store.del('recentSearches'); lib.clear(); api.dropUser(); wp.clear(); if (N.progress) N.progress.clear();
+    N.profiles.leave(); N.session = null; N.store.del('session'); N.store.del('recentSearches'); N.store.del('searchLog'); lib.clear(); api.dropUser(); wp.clear(); if (N.progress) N.progress.clear();
     if (!silent && N.onLogout) N.onLogout();
     return p;
   };

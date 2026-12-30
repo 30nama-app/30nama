@@ -39,7 +39,7 @@
       var headers = { 'User-Agent': navigator.userAgent }, given = o.headers || {}, part = false, call;
       Object.keys(given).forEach(function (k) { headers[k] = String(given[k]); if (/^range$/i.test(k)) part = true; });
       if (o.signal) o.signal.addEventListener('abort', function () { if (call) drop(call); no(aborted()); });
-      call = luna(HELPER + 'fetch', { url: url, method: o.method || 'GET', headers: headers, body: o.body === undefined || o.body === null ? '' : String(o.body), strict: o.redirect === 'error', bytes: part }, function (r) {
+      call = luna(HELPER + 'fetch', { url: url, method: o.method || 'GET', headers: headers, body: o.body === undefined || o.body === null ? '' : String(o.body), strict: o.redirect === 'error', bytes: part, patient: /^https:\/\/api\.openai\.com\//.test(url) }, function (r) {
         if (r.returnValue === false || !r.status) { no(new TypeError(r.errorText || 'Connection lost')); return; }
         var empty = r.status === 204 || r.status === 205 || r.status === 304;
         ok(new Response(empty ? null : part ? bytes(r.body || '') : r.body || '', { status: r.status, headers: r.headers || {} }));

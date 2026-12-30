@@ -6,7 +6,7 @@ enum Opinion: CaseIterable {
     var icon: String { switch self { case .dislike: "hand.thumbsdown"; case .like: "hand.thumbsup"; case .love: "heart" } }
     @MainActor func name(_ store: AppStore) -> String {
         switch self {
-        case .dislike: store.tr("Not for Me", "برای من نیست")
+        case .dislike: store.tr("I Don’t Like This", "دوستش ندارم")
         case .like: store.tr("I Like This", "دوستش دارم")
         case .love: store.tr("Love This", "عاشقشم")
         }
@@ -15,7 +15,7 @@ enum Opinion: CaseIterable {
 
 struct TasteMark: Codable, Equatable {
     var post: Post
-    /// 1 = like, -1 = not for me, 0 = neither. Love is `favorite`, so it is also in 30nama's own Favorites.
+    /// 1 = like, -1 = dislike, 0 = neither. A dislike never hides a title: `TasteData.titles` does. Love is `favorite`, so it is also in 30nama's own Favorites.
     var rating = 0
     var watched = false
     var favorite = false
@@ -41,9 +41,11 @@ struct TasteData: Codable, Equatable {
     var asked = false
     /// Titles finished in earlier versions have been marked as watched.
     var imported: Bool?
-    /// Genres hidden with "Don't Show", by identifier. Titles that are "not for me" are the marks with a rating below 0.
+    /// Hidden genres, by identifier.
     var hide: [String: HiddenGenre]?
-    /// When a mark or a hidden genre ("g:" and its identifier) was taken back, for a TV that still has it.
+    /// Hidden titles, by identifier. They have nothing to do with the opinion about a title.
+    var titles: [String: HiddenTitle]?
+    /// When a mark, a hidden genre ("g:" and its identifier) or a hidden title ("t:" and its identifier) was taken back, for a TV that still has it.
     var off: [String: Date]?
 }
 
@@ -52,12 +54,17 @@ struct HiddenGenre: Codable, Equatable {
     var date = Date()
 }
 
-/// Why a title is not suggested.
+struct HiddenTitle: Codable, Equatable {
+    var post: Post
+    var date = Date()
+}
+
+/// Why a title is not shown.
 enum Hidden: Equatable {
     case title, genre(String)
     @MainActor func note(_ store: AppStore) -> String {
         switch self {
-        case .title: store.tr("Not for you", "برای شما نیست")
+        case .title: store.tr("You hid this title", "این عنوان را پنهان کرده‌اید")
         case .genre(let name): store.tr("You hid \(name)", "\(name) را پنهان کرده‌اید")
         }
     }
@@ -82,6 +89,7 @@ struct TasteProfile {
             signals[record.id] = (record.post, weight, record.updated, false)
         }
         for record in store.data.serverProgress.values { seen.insert(record.id) }
+        seen.formUnion((store.taste.titles ?? [:]).keys) // hiding says nothing about genres
         for (index, post) in favorites.enumerated() {
             seen.insert(post.id)
             signals[post.id] = (post, 3, Date().addingTimeInterval(-Double(index + 1) * 7 * 86400), true)
@@ -285,7 +293,18 @@ struct TasteView: View {
             }
             section(store.tr("You Love", "عاشقشان هستید"), marks { $0.opinion == .love }) { store.rate($0, nil) }
             section(store.tr("You Like", "دوست دارید"), marks { $0.opinion == .like }) { store.rate($0, nil) }
-            section(store.tr("Not for You", "برای شما نیست"), marks { $0.opinion == .dislike }) { store.rate($0, nil) }
+            section(store.tr("You Don’t Like", "دوست ندارید"), marks { $0.opinion == .dislike }) { store.rate($0, nil) }
+            let titles = (store.taste.titles ?? [:]).values.sorted { $0.date > $1.date }
+            if !titles.isEmpty {
+                Section(store.tr("Hidden Titles", "عنوان‌های پنهان")) {
+                    ForEach(titles, id: \.post.id) { hidden in
+                        HStack {
+                            Text(hidden.post.title.value(store.fa)); Spacer()
+                            Button(store.tr("Show Again", "نمایش دوباره")) { store.hideTitle(hidden.post, false) }.buttonStyle(.borderless)
+                        }
+                    }
+                }
+            }
             let genres = (store.taste.hide ?? [:]).sorted { $0.value.date > $1.value.date }
             if !genres.isEmpty {
                 Section(store.tr("Hidden Genres", "ژانرهای پنهان")) {
@@ -300,7 +319,7 @@ struct TasteView: View {
             section(store.tr("Watched", "دیده شده"), marks { $0.watched }) { store.setWatched($0, false) }
             Section {
                 Button(store.tr("Reset Taste", "بازنشانی سلیقه"), role: .destructive) { confirming = true }
-            } footer: { Text(store.tr("Clears what you like and love. Watched marks and titles that are not for you stay.", "عنوان‌هایی که دوست دارید پاک می‌شوند. علامت‌های دیده شده و عنوان‌هایی که برای شما نیست می‌مانند.")) }
+            } footer: { Text(store.tr("Clears what you like and love. Watched marks, dislikes and hidden titles stay.", "عنوان‌هایی که دوست دارید پاک می‌شوند. علامت‌های دیده شده، عنوان‌هایی که دوست ندارید و عنوان‌های پنهان می‌مانند.")) }
         }
         .scrollContentBackground(.hidden).background(Theme.background)
         .navigationTitle(store.tr("Your Taste", "سلیقه شما"))

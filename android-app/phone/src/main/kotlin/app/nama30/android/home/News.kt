@@ -23,6 +23,8 @@ data class AwardQuery(
     val year: Int = 0,
     val winners: Boolean = false, val type: String = "", val genre: String = "", val score: Double = 0.0, val decade: Int = 0,
 ) {
+    /** Genre, score and the finer types are only known to 30nama; the rest is in the lists. */
+    val asksPosts get() = genre.isNotEmpty() || score > 0 || type !in listOf("", "movie", "series")
     fun matches(post: Post) = (type.isEmpty() || (if (type == "movie") !post.isSeries else if (type == "series") post.isSeries else post.kind == type)) &&
         (genre.isEmpty() || genre in post.genreSlugs) && post.score >= score
 }
@@ -87,6 +89,18 @@ object News {
                 (query.decade == 0 || year in query.decade..query.decade + 9)
         }
     }
+    data class Row(val id: String, val item: Nominee, val people: List<String> = emptyList())
+    /** Each title once, with who was honored for it and when: a series often stands for several people. */
+    fun rows(query: AwardQuery): List<Row> {
+        val rows = LinkedHashMap<String, Row>()
+        for (item in titles(query)) {
+            val key = Titles.plain(item.title) + if (item.series) "|s" else "|${if (item.year > 0) item.year else item.honored}"
+            val row = rows[key] ?: Row(key, item)
+            rows[key] = row.copy(item = if (row.item.imdb.isEmpty()) row.item.copy(imdb = item.imdb) else row.item,
+                people = if (item.person.isEmpty()) row.people else row.people + "${item.person} · ${item.honored}")
+        }
+        return rows.values.toList()
+    }
     /** The years with enough nominees for a row; for one award, every year it has. */
     fun years(id: String = ""): List<Int> {
         val count = mutableMapOf<Int, Int>()
@@ -128,9 +142,12 @@ object News {
         merged.clear()
         Files.write(file, Saved.serializer(), saved)
     }
-    /** Reads the later winners of an award that was just opened, for the next time. */
-    suspend fun opened(id: String) {
-        Catalogue.shared.awards.firstOrNull { it.id == id }?.takeIf { !it.main && old(saved.awards[id]?.date) }?.let { update(it) }
+    /** Reads the later winners of an award that was just opened, at most once a week. Says whether the list changed. */
+    suspend fun opened(id: String): Boolean {
+        val award = Catalogue.shared.awards.firstOrNull { it.id == id }?.takeIf { old(saved.awards[id]?.date) } ?: return false
+        val before = entries(award)
+        update(award)
+        return entries(award) != before
     }
     private suspend fun json(base: String, query: Map<String, String>): J {
         val url = base.toHttpUrl().newBuilder().apply { query.forEach { (key, value) -> addQueryParameter(key, value) } }.build()

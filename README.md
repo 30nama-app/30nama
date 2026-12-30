@@ -18,14 +18,15 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 
 - **Search in Persian or English**, with results as you type.
 - **Pick up where you left off**, on a Home page that learns what you like. Started something by mistake? Hold its poster there (on a TV, hold OK) to remove it.
-- **A profile for everyone at home.** Each person gets their own suggestions, lists and history.
+- **A profile for everyone at home.** Each person gets their own suggestions, lists and history. The phone and the TV have the same profiles.
 - **Browse by** streaming service, film studio, theme or award, such as Oscar winners.
 - **The best picture your account offers**, every time. You can lower it while watching, or choose another starting quality in Settings.
 - **Persian and English subtitles**, and trailers.
 - **Hide what you don't want to see**, one title or a whole genre.
+- **AI that knows your taste**, if you want it: picks for you, answers to "something short and funny", and "Will I like it?" on every title. [How it works](#let-ai-pick-for-you).
 - **On phones and tablets:** download films and episodes to watch offline.
-- **Your phone as the remote** for a Samsung or LG TV: type or speak, choose what to play, pause and skip. No app needed, just scan the code on the TV.
-- **With the iPhone or iPad app too:** move a film between the phone and the TV at the same second, keep both at the same place with one tap, ask Siri, or describe what you feel like watching. [How to connect them](#connect-your-iphone-and-tv).
+- **Your phone as the remote** for a Samsung, LG or Android TV: type or speak, choose what to play, pause and skip. No app needed, just scan the code on the TV.
+- **With the phone app too:** move a film between the phone and the TV at the same second, keep both the same by themselves, or describe what you feel like watching. On iPhone you can also ask Siri. [How to connect them](#connect-your-phone-and-tv).
 
 ## Install on iPhone or iPad
 
@@ -108,9 +109,9 @@ Each person signs in with their own 30nama account.
 Install 30nama on my device. Follow https://github.com/30nama-app/30nama/blob/main/docs/AGENT_INSTALL.md
 ```
 
-## Connect your iPhone and TV
+## Connect your phone and TV
 
-For Samsung and LG TVs. The phone and the TV must be on the same Wi-Fi.
+For iPhone, iPad and Android phones, with a Samsung, LG or Android TV. The phone and the TV must be on the same Wi-Fi.
 
 1. On the TV, open 30nama and choose **Phone** in the side menu. A code appears.
 2. Scan it with the phone's camera. The page that opens is already a remote.
@@ -122,10 +123,11 @@ Now you can:
 - Touch the red line and pull it to any second. Slide your finger away from it for finer steps.
 - Pick the subtitles, and open **Subtitle Options** for their timing, size, color and brightness.
 - Tap **Play on TV** on any title, or the TV button while watching on the phone.
+- Find something to play by its title, or tap **Ask AI** and describe it: "a short funny film for tonight". Every title in the answer has a play button for the TV.
 - Tap **Watch Here** on the remote to go on watching on the phone.
-- Open **TV**, then the gear, then **Sync Now** so both know where you left each title. It also happens by itself while both apps are open.
+- Go on where you left off, on either one. The phone and the TV sync by themselves whenever both apps are open: where you left each title, ratings, lists, hidden titles, recent searches, and everything AI has for you. That goes for every profile, also when you make, rename or delete one. Only the OpenAI key stays where you typed it. To sync at once, tap the 30nama logo at the top of Home. On the TV, open the menu, go up to the logo and press OK.
 - **Turn a Samsung TV on and off, change the volume and use its arrows:** once, while the TV is on, tap **Allow This Phone** under **TV** in the app and choose **Allow** on the TV.
-- **Ask Siri**, for example "Continue watching on 30nama", "Pause 30nama" or "Open 30nama on the TV". Say it like "see nama".
+- **Ask Siri** (iPhone and iPad), for example "Continue watching on 30nama", "Pause 30nama" or "Open 30nama on the TV". Say it like "see nama".
 
 ## Rate what you watch
 
@@ -133,13 +135,17 @@ Every title has one rating button with three choices. Suggestions and AI learn f
 
 - **Love this:** counts the most, and adds the title to your Favorites.
 - **I like this:** more like it.
-- **Not for me:** it is no longer suggested, and you see less like it.
+- **I don't like this:** you see less like it, and it is not picked for you again. It is not hidden.
 
-Choose the same one again to take it back. Without opening a title: hold its poster on a phone, or hold OK on the TV. You can also hide a whole genre there.
+Choose the same one again to take it back. Without opening a title: hold its poster on a phone, or hold OK on the TV.
+
+A film or series that you finish is marked as watched by itself.
+
+**Hide** is separate from the rating. **Hide This Title** in the same menus removes a title from every list. You can still find it by searching for its name, and bring it back there or in Settings. You can also hide a whole genre.
 
 ## Let AI pick for you
 
-On iPhone, iPad, Samsung TV and LG TV. It is optional and needs your own [OpenAI key](https://platform.openai.com/api-keys). Give that key a small spending limit.
+In all the apps. It is optional and needs your own [OpenAI key](https://platform.openai.com/api-keys). Give that key a small spending limit.
 
 - **Picked by AI**, a row near the top of Home, chosen from what you loved, liked, disliked and watched. What you saved for later counts only a little. It changes only when you press refresh. A list costs a few cents.
 - **Ask in your own words** in Search, such as "a short funny film for tonight". A question costs one or two cents.
@@ -147,9 +153,9 @@ On iPhone, iPad, Samsung TV and LG TV. It is optional and needs your own [OpenAI
 - **What AI knows about you**, read only from what you rated and watched. Less than a cent.
 - **What you tell AI**: a few words of your own, such as "no horror". They are only a hint; your ratings count more.
 
-Everything is on one **AI** page: the sparkles at the top of Home on iPhone, in Settings on iPad too, and in the menu on the TV. Each profile has its own, and a sync with the TV brings it to both.
+Everything is on one **AI** page: the sparkles at the top of Home on a phone or tablet, also in Settings, and in the menu on the TV. Each profile has its own, and a sync with the TV brings it to both.
 
-**Add the key on iPhone or iPad:** open the **AI** page.
+**Add the key on a phone or tablet:** open the **AI** page.
 
 **Add the key on the TV:** open **AI → OpenAI key** in the menu, scan the code with your phone and paste the key on the page that opens. You can also type it with the TV remote. The phone and the TV each keep their own key.
 
@@ -157,7 +163,7 @@ Everything is on one **AI** page: the sparkles at the top of Home on iPhone, in 
 
 - You sign in on 30nama's own page. This app never sees your 30nama password.
 - Your history, likes and downloads stay on your device. 30nama gets your favorites, watchlist and progress, so they work on your other devices.
-- The phone and the TV talk to each other directly at home. Only titles, positions, ratings, remote buttons and what you and AI wrote pass between them, never your account. A key that you paste for the TV is locked before it leaves the phone, and the TV never shows it or sends it back.
+- The phone and the TV talk to each other directly at home. Titles, positions, ratings, searches, remote buttons and what you and AI wrote pass between them, never your account or your OpenAI key. A key that you paste for the TV is locked before it leaves the phone, and the TV never shows it or sends it back.
 - If you use AI, your question and the names of titles you loved, liked, disliked, saved or watched go to OpenAI with your own key, with the words you wrote for it. Never your account or your name. To keep your titles out of questions, turn off **Use My Taste** on the AI page. Then there are no new picks either.
 - There is no tracking.
 - The iPhone installer passes your Apple password to a free signing tool, which signs in to Apple. [How that works](ARCHITECTURE.md#how-the-iphone-installer-works).

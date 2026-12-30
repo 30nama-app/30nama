@@ -30,7 +30,11 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import app.nama30.android.App
+import app.nama30.android.core.readable
+import app.nama30.android.tv.TVLink
 import app.nama30.android.ui.Look
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /** Plays one request in its own window, so it can shrink into picture in picture while the app stays usable. */
@@ -124,6 +128,32 @@ class PlayerActivity : ComponentActivity() {
     fun bars(visible: Boolean) = WindowCompat.getInsetsController(window, window.decorView).run {
         systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         if (visible) show(WindowInsetsCompat.Type.systemBars()) else hide(WindowInsetsCompat.Type.systemBars())
+    }
+    var moving by mutableStateOf(false)
+        private set
+    var movingProblem by mutableStateOf<String?>(null)
+        private set
+    /** The film goes on on the TV, at the same second. */
+    fun moveToTV() {
+        val model = model ?: return
+        if (moving) return
+        moving = true
+        movingProblem = null
+        model.setPlaying(false)
+        val series = model.post.isSeries
+        lifecycleScope.launch {
+            try {
+                TVLink.play(model.post.id, if (series) model.episode.season else "", if (series) model.episode.number else "", model.elapsed.takeIf { it > 0 })
+                moving = false
+                leave()
+                TVLink.show()
+            } catch (error: CancellationException) { throw error } catch (error: Exception) {
+                moving = false
+                movingProblem = error.readable
+                delay(5000)
+                movingProblem = null
+            }
+        }
     }
     fun leave() {
         model?.close()

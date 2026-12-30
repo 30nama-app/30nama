@@ -44,10 +44,24 @@ struct AccountData: Codable {
     var dismissedAt: [String: DismissedPosition]?
     /// When it was removed, for a TV that still has it.
     var dismissedOn: [String: Date]?
+    /// When each term was searched for or cleared, in small letters, so that this device and a TV can put theirs together.
+    var searchedOn: [String: Date]?
+    var clearedOn: [String: Date]?
     /// Removals 30nama has not confirmed yet.
     var pendingDismissals: Set<String>?
-    /// Watchlist and favorites of a profile kept on this device only, newest first.
+    /// Watchlist and favorites of a profile that 30nama does not know, newest first.
     var lists: [String: [Post]]?
+
+    mutating func keepListed(_ post: Post, group: String, on: Bool) {
+        let others = (lists?[group] ?? []).filter { $0.id != post.id }
+        lists = (lists ?? [:]).merging([group: on ? [post] + others : others]) { _, new in new }
+    }
+    /// The lists of such a profile say the same as its marks.
+    mutating func follow(_ mark: TasteMark?, _ post: Post) {
+        for (group, on) in [("favorite", mark?.opinion == .love), ("watchlist", mark?.watchlist == true)] where (lists?[group]?.contains { $0.id == post.id } == true) != on {
+            keepListed(post, group: group, on: on)
+        }
+    }
 }
 
 struct DismissedPosition: Codable {

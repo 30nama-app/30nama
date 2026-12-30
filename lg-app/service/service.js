@@ -5,7 +5,7 @@ var https = require('https'), zlib = require('zlib'), urls = require('url');
 var ID = 'app.nama30.lg.service', MAX = 8 * 1024 * 1024, TIMEOUT = 20000, HOPS = 5;
 
 function copy(from) { var to = {}; Object.keys(from || {}).forEach(function (k) { to[k] = String(from[k]); }); return to; }
-/* q: { url, method, headers, body, strict, bytes }. strict: a redirect is an error. bytes: the start of a file, as base64. */
+/* q: { url, method, headers, body, strict, bytes, patient }. patient: OpenAI thinks for up to two minutes. strict: a redirect is an error. bytes: the start of a file, as base64. */
 function request(q, hops, done) {
   var u = urls.parse(q.url), headers = copy(q.headers), over = false;
   if (u.protocol !== 'https:' || !u.hostname) { done(new Error('Only https')); return; }
@@ -17,7 +17,7 @@ function request(q, hops, done) {
     if (code >= 300 && code < 400 && to) {
       res.resume(); req.abort();
       if (q.strict || hops >= HOPS) { end(new Error('Redirect refused')); return; }
-      var next = { url: urls.resolve(q.url, to), method: q.method, headers: q.headers, body: q.body, bytes: q.bytes };
+      var next = { url: urls.resolve(q.url, to), method: q.method, headers: q.headers, body: q.body, bytes: q.bytes, patient: q.patient };
       if (code === 303 || (code < 303 && q.method === 'POST')) { next.method = 'GET'; next.body = ''; }
       if (urls.parse(next.url).host !== u.host) { // account details stay with the server they were meant for
         next.headers = {}; Object.keys(q.headers || {}).forEach(function (k) { if (/^(range|user-agent)$/i.test(k)) next.headers[k] = q.headers[k]; });
@@ -32,7 +32,7 @@ function request(q, hops, done) {
     from.on('end', function () { answer.body = Buffer.concat(parts).toString(q.bytes ? 'base64' : 'utf8'); end(null, answer); });
     from.on('error', end); res.on('error', end); res.on('aborted', function () { end(new Error('Connection lost')); });
   });
-  var timer = setTimeout(function () { req.abort(); end(new Error('Timeout')); }, TIMEOUT);
+  var timer = setTimeout(function () { req.abort(); end(new Error('Timeout')); }, q.patient ? 125000 : TIMEOUT);
   req.on('error', end);
   if (q.body) req.write(q.body);
   req.end();
@@ -46,7 +46,7 @@ if (Service) {
   service.register('fetch', function (m) {
     var p = m.payload || {}, method = String(p.method || 'GET').toUpperCase();
     if (['GET', 'POST', 'HEAD'].indexOf(method) < 0) { m.respond({ returnValue: false, errorText: 'Method not allowed' }); return; }
-    request({ url: String(p.url || ''), method: method, headers: p.headers, body: p.body ? String(p.body) : '', strict: !!p.strict, bytes: !!p.bytes }, 0, function (error, answer) {
+    request({ url: String(p.url || ''), method: method, headers: p.headers, body: p.body ? String(p.body) : '', strict: !!p.strict, bytes: !!p.bytes, patient: !!p.patient }, 0, function (error, answer) {
       if (error) m.respond({ returnValue: false, errorText: String(error.message || error) });
       else { answer.returnValue = true; m.respond(answer); }
     });

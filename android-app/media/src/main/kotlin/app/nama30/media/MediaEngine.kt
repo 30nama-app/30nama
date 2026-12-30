@@ -24,6 +24,8 @@ interface MediaEngine {
     val duration: Double
     /** Seconds loaded, counted from the start. */
     val buffered: Double
+    /** What is downloaded ahead; null when the player opened the file itself. */
+    val film: Ready?
     val buffering: Boolean
     val playing: Boolean
     val failure: Boolean

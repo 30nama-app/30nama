@@ -52,7 +52,7 @@ import java.util.UUID
 /** The first characters. An emoji is never cut in half. */
 private fun String.start(count: Int) = if (codePointCount(0, length) <= count) this else substring(0, offsetByCodePoints(0, count))
 
-private fun tint(hex: String) = Color(android.graphics.Color.parseColor(hex))
+fun tint(hex: String) = Color(android.graphics.Color.parseColor(hex))
 
 @Composable
 fun ProfileFace(profile: Profile, size: Dp = 100.dp, modifier: Modifier = Modifier) =
@@ -108,7 +108,7 @@ private fun ProfileEditor(initial: Profile, close: () -> Unit) {
     val isNew = store.profiles.none { it.id == initial.id }
     val name = profile.name.trim()
     BackHandler { close() }
-    if (confirming) Confirm(store.tr("Delete this profile? Its likes, lists and history are deleted from this device.", "این پروفایل حذف شود؟ پسندها، فهرست‌ها و سابقهٔ آن از این دستگاه پاک می‌شود."),
+    if (confirming) Confirm(store.tr("Delete this profile? Its likes, lists and history are deleted from this device, and from your TV the next time they sync.", "این پروفایل حذف شود؟ پسندها، فهرست‌ها و سابقهٔ آن از این دستگاه و در همگام‌سازی بعدی از تلویزیون شما پاک می‌شود."),
         store.tr("Delete Profile", "حذف پروفایل"), { confirming = false }) { store.removeProfile(initial.id); close() }
     Page(if (isNew) store.tr("New Profile", "پروفایل جدید") else store.tr("Edit Profile", "ویرایش پروفایل"), onClose = close) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp), Arrangement.spacedBy(24.dp), Alignment.CenterHorizontally) {
@@ -123,7 +123,7 @@ private fun ProfileEditor(initial: Profile, close: () -> Unit) {
                 }
             }
             Text(if (initial.id.isEmpty()) store.tr("This profile uses the lists of your 30nama account, so they are the same on your other devices.", "این پروفایل از فهرست‌های حساب ۳۰نمای شما استفاده می‌کند و در دستگاه‌های دیگرتان هم همان است.")
-                else store.tr("The lists, likes and history of this profile stay on this device.", "فهرست‌ها، پسندها و سابقهٔ این پروفایل فقط در این دستگاه می‌ماند."),
+                else store.tr("The lists, likes and history of this profile are kept on this device and, after a sync, on your TV. They never go to 30nama.", "فهرست‌ها، پسندها و سابقهٔ این پروفایل در این دستگاه و بعد از همگام‌سازی در تلویزیون شما می‌ماند و به ۳۰نما فرستاده نمی‌شود."),
                 Modifier.widthIn(max = 440.dp), Theme.quiet, fontSize = 13.sp, textAlign = TextAlign.Center)
             Button({ store.saveProfile(profile.copy(name = name)); close() }, Modifier.widthIn(max = 440.dp).fillMaxWidth(), enabled = name.isNotEmpty()) { Text(store.tr("Save", "ذخیره")) }
             if (initial.id.isNotEmpty() && !isNew) TextButton({ confirming = true }) { Text(store.tr("Delete Profile", "حذف پروفایل"), color = Theme.red) }

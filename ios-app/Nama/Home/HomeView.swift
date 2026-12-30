@@ -138,7 +138,11 @@ struct HeroView: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text(slide.label.value(store.fa)).font(.caption.weight(.bold)).foregroundStyle(Theme.red)
                 Text(post.title.value(store.fa)).font(.title.bold()).lineLimit(2)
-                Text(post.metadata).font(.footnote.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+                let facts = Text(post.facts(fa: store.fa)).font(.footnote.monospacedDigit()).foregroundStyle(.white.opacity(0.85)).lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 10) { ScoreBadges(post: post); facts }
+                    VStack(alignment: .leading, spacing: 8) { ScoreBadges(post: post); facts }
+                }
                 Text(post.plot.value(store.fa)).font(.footnote).lineLimit(2)
                 NavigationLink(value: Route.play(post)) {
                     Label(store.resume(post.id) != nil ? store.tr("Resume", "ادامه") : store.tr("Play", "پخش"), systemImage: "play.fill")
@@ -230,12 +234,10 @@ struct ShelfView: View {
                         Text(store.tr("Movies", "فیلم‌ها")).tag(false)
                     }.pickerStyle(.segmented).padding(.horizontal, 16)
                 }
-                PosterGrid(posts: posts)
-                if loading { ProgressView().padding() }
-                else if let error { RetryView(message: error) { Task { await load() } } }
-                else if more && page > 0 {
-                    Button(store.tr("Load More", "نمایش بیشتر")) { Task { await load() } }.buttonStyle(.bordered)
-                } else if posts.isEmpty && page > 0 { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
+                PosterGrid(posts: posts.filter { !store.titleHidden($0.id) })
+                if let error { RetryView(message: error) { Task { await load() } } }
+                else if loading || more && page > 0 { MoreLoader(loading: loading) { await load() } }
+                else if posts.isEmpty && page > 0 { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
             }.padding(.vertical)
         }
         .background(Theme.background)
@@ -255,12 +257,13 @@ struct ShelfView: View {
             // Titles come in small parts and show at once; go on until there are enough of them.
             while more && posts.count - before < 30 {
                 let result = try await Discover.shared.page(shelf, series: kind, number: page, store)
-                guard kind == series, !Task.isCancelled else { return }
+                guard kind == series else { return }
+                try Task.checkCancellation()
                 var seen = Set(posts.map(\.id))
                 posts += result.posts.filter { seen.insert($0.id).inserted }
                 page += 1; more = result.more
             }
-        } catch is CancellationError {} catch { if kind == series { self.error = error.localizedDescription } }
+        } catch is CancellationError {} catch { if kind == series && !Task.isCancelled { self.error = error.localizedDescription } }
         if kind == series { loading = false }
     }
 }
@@ -295,16 +298,18 @@ struct PagedPosts: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 20) {
-                PosterGrid(posts: posts, own: own)
-                if loading { ProgressView().padding() }
+                PosterGrid(posts: own ? posts : posts.filter { !store.titleHidden($0.id) }, own: own)
                 if let error { RetryView(message: error) { Task { await load() } } }
-                else if page < pages && !loading {
-                    Button(store.tr("Load More", "نمایش بیشتر")) { Task { await load() } }.buttonStyle(.bordered)
-                } else if posts.isEmpty && !loading { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
+                else if loading || page > 0 && page < pages { MoreLoader(loading: loading) { await load() } }
+                else if posts.isEmpty && page > 0 { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
             }.padding(.vertical)
         }
         .task { if page == 0 { await load() } }
-        .refreshable { page = 0; posts = []; await load() }
+        .refreshable {
+            // A page that is still on its way belongs to the old list.
+            while loading && !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            page = 0; posts = []; await load()
+        }
     }
     private func load() async {
         guard !loading else { return }

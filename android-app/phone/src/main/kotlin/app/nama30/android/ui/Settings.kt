@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nama30.android.R
 import app.nama30.android.core.AppStore
+import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
 import app.nama30.android.core.Prefs
 import app.nama30.android.core.TasteMark
@@ -66,7 +67,8 @@ fun SettingsPage() {
                 }
             }
         }
-        item { Section(store.tr("Suggestions", "پیشنهادها")) { Opens(store.tr("Your Taste", "سلیقه شما"), R.drawable.ic_thumb_up, Screen.Taste) } }
+        item { Section(store.tr("Suggestions", "پیشنهادها")) { Opens(store.tr("Your Taste", "سلیقه شما"), R.drawable.ic_thumb_up, Screen.Taste); Opens(store.tr("AI", "هوش مصنوعی"), R.drawable.ic_sparkles, Screen.AI) } }
+        item { Section(store.tr("TV", "تلویزیون")) { Opens(store.tr("TV Connection and Sync", "اتصال و همگام‌سازی تلویزیون"), R.drawable.ic_tv, Screen.TV) } }
         item {
             Section(store.tr("Appearance", "نمایش")) {
                 Picker(store.tr("Language", "زبان"), listOf("en" to "English", "fa" to "فارسی"), store.language) { store.language = it }
@@ -74,7 +76,8 @@ fun SettingsPage() {
             }
         }
         item {
-            Section(store.tr("Playback", "پخش")) {
+            Section(store.tr("Playback", "پخش"), store.tr("Every title starts with this quality. Auto lets a stream follow your internet speed. You can still change it while watching.",
+                "همهٔ عنوان‌ها با این کیفیت شروع می‌شوند. «خودکار» کیفیت پخش آنلاین را با سرعت اینترنت هماهنگ می‌کند. هنگام تماشا هم می‌توانید عوضش کنید.")) {
                 Picker(store.tr("Player", "پخش‌کننده"), listOf("auto" to store.tr("Auto (ExoPlayer / VLC)", "خودکار (ExoPlayer / VLC)"), "exo" to store.tr("Prefer ExoPlayer", "ترجیح ExoPlayer"),
                     "vlc" to store.tr("Prefer VLC", "ترجیح VLC")), Prefs.engine) { Prefs.engine = it }
                 Toggle(store.tr("Next Episode Autoplay", "پخش خودکار قسمت بعد"), Prefs.autoplay) { Prefs.autoplay = it }
@@ -138,7 +141,16 @@ fun TastePage() {
                 Line(store.tr("Choose Titles You Like", "انتخاب عنوان‌های محبوب"), icon = R.drawable.ic_add_circle, onClick = { Nav.overlay = Overlay.TastePicker })
             }
         }
-        item { list(store.tr("You Like", "دوست دارید"), marks.filter { it.rating > 0 }) { store.rate(it, 0) } }
+        item { list(store.tr("You Love", "عاشقشان هستید"), marks.filter { it.opinion == Opinion.LOVE }) { store.rate(it, null) } }
+        item { list(store.tr("You Like", "دوست دارید"), marks.filter { it.opinion == Opinion.LIKE }) { store.rate(it, null) } }
+        item { list(store.tr("You Don’t Like", "دوست ندارید"), marks.filter { it.opinion == Opinion.DISLIKE }) { store.rate(it, null) } }
+        if (store.taste.titles.isNotEmpty()) item {
+            Section(store.tr("Hidden Titles", "عنوان‌های پنهان")) {
+                for (hidden in store.taste.titles.values.sortedByDescending { it.date }) Line(hidden.post.title.value(store.fa)) {
+                    QuietButton(store.tr("Show Again", "نمایش دوباره")) { store.hideTitle(hidden.post, false) }
+                }
+            }
+        }
         if (store.taste.hide.isNotEmpty()) item {
             Section(store.tr("Hidden Genres", "ژانرهای پنهان")) {
                 store.taste.hide.entries.sortedByDescending { it.value.date }.forEach { (slug, genre) ->
@@ -146,10 +158,9 @@ fun TastePage() {
                 }
             }
         }
-        item { list(store.tr("Hidden Titles", "عنوان‌های پنهان"), marks.filter { it.rating < 0 }) { store.rate(it, 0) } }
         item { list(store.tr("Watched", "دیده شده"), marks.filter { it.watched }) { store.setWatched(it, false) } }
         item {
-            Section(footer = store.tr("Clears likes. Watched marks and hidden titles stay.", "پسندها پاک می‌شوند. علامت‌های دیده شده و عنوان‌های پنهان می‌مانند.")) {
+            Section(footer = store.tr("Clears what you like and love. Watched marks, dislikes and hidden titles stay.", "عنوان‌هایی که دوست دارید پاک می‌شوند. علامت‌های دیده شده، عنوان‌هایی که دوست ندارید و عنوان‌های پنهان می‌مانند.")) {
                 Line(store.tr("Reset Taste", "بازنشانی سلیقه"), color = Theme.red, onClick = { confirming = true })
             }
         }

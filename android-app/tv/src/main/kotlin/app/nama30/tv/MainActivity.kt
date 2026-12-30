@@ -56,6 +56,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var root: FrameLayout
     private lateinit var net: Net
     private lateinit var video: Video
+    private val door = Door(::tell)
     private var web: WebView? = null
     private var typing: Dialog? = null
     private var ready = false
@@ -154,9 +155,15 @@ class MainActivity : ComponentActivity() {
             when (message.getString("type")) {
                 "fetch" -> net.start(message)
                 "cancel" -> net.cancel(message.getString("id"))
+                "doorAnswer" -> door.answer(message)
                 else -> runOnUiThread { if (!isDestroyed) handle(message) }
             }
         }
+        /** What the page needs at once: this TV's addresses at home, and the check that belongs to a locked key. */
+        @JavascriptInterface
+        fun addresses(key: String): String = if (key == secret) Door.addresses() else "{}"
+        @JavascriptInterface
+        fun mac(key: String, with: String, text: String): String = if (key == secret) Door.mac(with, text) else ""
     }
     private fun handle(message: JSONObject) {
         when (message.getString("type")) {
@@ -172,6 +179,7 @@ class MainActivity : ComponentActivity() {
             "type" -> if (typing?.isShowing != true && !isFinishing) typing = askText(this, message.getString("value")) { text, end ->
                 tell("typed", JSONObject().put("value", text).put("end", end))
             }
+            "door" -> door.handle(message)
             "exit" -> finish()
         }
     }
@@ -216,15 +224,18 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         video.foreground()
+        door.show(true)
     }
     override fun onStop() {
         tell("background", JSONObject())
         video.background()
+        door.show(false)
         super.onStop()
     }
     override fun onDestroy() {
         typing?.dismiss()
         video.release()
+        door.close()
         if (::net.isInitialized) net.close()
         web?.let { root.removeView(it); it.destroy() }
         web = null

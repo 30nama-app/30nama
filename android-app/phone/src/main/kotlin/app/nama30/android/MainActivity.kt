@@ -23,8 +23,9 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         follow(intent)
     }
-    /** The download notification opens the Downloads page. */
+    /** The download notification opens the Downloads page; the TV's code and shared titles lead to their own. */
     private fun follow(intent: Intent) {
+        AppLinks.follow(intent)
         if (intent.getBooleanExtra("downloads", false) && Nav.stack.last().screen != Screen.Downloads) Nav.open(Screen.Downloads)
     }
     override fun onStart() {

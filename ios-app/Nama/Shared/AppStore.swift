@@ -46,11 +46,10 @@ final class AppStore: ObservableObject {
     private func file(_ kind: String, _ name: String) -> URL {
         URL.applicationSupportDirectory.appending(path: "Nama", directoryHint: .isDirectory).appending(path: "\(kind)-\(name).json")
     }
-    private var dataURL: URL { file("account", viewer) }
 
     // MARK: Profiles
 
-    /// 30nama has one list per account. Any other profile keeps its own here and never reports to 30nama.
+    /// 30nama has one list per account. Any other profile keeps its own here and on the TV, and never reports to 30nama.
     var onDeviceOnly: Bool { !profileID.isEmpty }
     var profiles: [Profile] {
         [book.main ?? Profile(name: session?.account.name.nilIfEmpty ?? tr("Me", "من"))] + book.list
@@ -65,10 +64,12 @@ final class AppStore: ObservableObject {
         book = signedIn ? (try? JSONDecoder().decode(ProfileBook.self, from: Data(contentsOf: file("profiles", scope)))) ?? ProfileBook() : ProfileBook()
     }
     private func saveBook() {
-        do {
-            try FileManager.default.createDirectory(at: dataURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(book).write(to: file("profiles", scope), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { persistenceError = tr("Unable to save profiles.", "ذخیره پروفایل‌ها ممکن نیست.") }
+        do { try write(book, "profiles", scope) } catch { persistenceError = tr("Unable to save profiles.", "ذخیره پروفایل‌ها ممکن نیست.") }
+    }
+    private func write(_ value: some Encodable, _ kind: String, _ name: String) throws {
+        let url = file(kind, name)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     func use(_ id: String) {
         if id != profileID {
@@ -82,13 +83,17 @@ final class AppStore: ObservableObject {
         choosingProfile = false
     }
     func saveProfile(_ profile: Profile) {
+        var profile = profile
+        profile.changed = Date()
         if profile.id.isEmpty { book.main = profile }
         else if let index = book.list.firstIndex(where: { $0.id == profile.id }) { book.list[index] = profile }
         else if profiles.count < Profile.limit { book.list.append(profile) }
         saveBook()
     }
-    func removeProfile(_ id: String) {
+    /// `at`: when it was deleted, if that was on the TV.
+    func removeProfile(_ id: String, at: Date = Date()) {
         guard !id.isEmpty else { return }
+        if let profile = book.list.first(where: { $0.id == id }) { book.gone = (book.gone ?? [:]).merging([profile.mark: at]) { $1 } }
         book.list.removeAll { $0.id == id }
         if book.last == id { book.last = "" }
         saveBook()
@@ -118,8 +123,7 @@ final class AppStore: ObservableObject {
         noteList(post, group: group, on: on)
     }
     private func keepListed(_ post: Post, group: String, on: Bool) {
-        let others = (data.lists?[group] ?? []).filter { $0.id != post.id }
-        data.lists = (data.lists ?? [:]).merging([group: on ? [post] + others : others]) { _, new in new }
+        data.keepListed(post, group: group, on: on)
         saveData()
     }
     /// 30nama moves its own list on to the next episode. Here a series whose last seen episode is finished stays, so the next one can start.
@@ -128,38 +132,45 @@ final class AppStore: ObservableObject {
               !isWatched(id), !data.dismissed.contains(id) else { return nil }
         return record
     }
+    /// Everything that is kept for one profile.
+    private struct Person { var id: String, data: AccountData, taste: TasteData, picks: PickList?, mine: AIMine }
+    private func person(_ id: String) -> Person {
+        if id == profileID { return Person(id: id, data: data, taste: taste, picks: picks, mine: mine) }
+        return read(id)
+    }
+    private func read(_ id: String) -> Person {
+        let name = Self.viewer(scope, id)
+        func open<T: Decodable>(_ kind: String, _ name: String) -> T? { (try? Data(contentsOf: file(kind, name))).flatMap { try? JSONDecoder().decode(T.self, from: $0) } }
+        // Titles picked as a guest move along with the first sign-in.
+        func guest() -> TasteData? { signedIn && id.isEmpty ? open("taste", "guest").map { (old: TasteData) in TasteData(marks: old.marks, asked: old.asked, hide: old.hide, titles: old.titles) } : nil }
+        var person = Person(id: id, data: open("account", name) ?? AccountData(), taste: open("taste", name) ?? guest() ?? TasteData(), picks: open("picks", name), mine: open("ai", name) ?? AIMine())
+        guard person.taste.imported != true else { return person }
+        // Once: titles finished before the app kept watched marks.
+        for record in person.data.history.values where record.finished && person.taste.marks[record.id]?.watched != true
+            && (!record.post.isSeries || Date().timeIntervalSince(record.updated) > 14 * 86400) {
+            var mark = person.taste.marks[record.id] ?? TasteMark(post: record.post, date: record.updated)
+            mark.watchedOn = nil
+            mark.watched = true
+            person.taste.marks[record.id] = mark
+        }
+        person.taste.imported = true
+        do { try write(person.taste, "taste", name) } catch { persistenceError = tr("Unable to save your taste.", "ذخیره سلیقه ممکن نیست.") }
+        return person
+    }
     private func loadData() {
-        data = (try? JSONDecoder().decode(AccountData.self, from: Data(contentsOf: dataURL))) ?? AccountData()
-        loadTaste()
+        let person = read(profileID)
+        (data, taste, picks, mine) = (person.data, person.taste, person.picks, person.mine)
     }
     func keep(_ list: PickList) {
         picks = list
-        if let bytes = try? JSONEncoder().encode(list) { try? bytes.write(to: file("picks", viewer), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
+        try? write(list, "picks", viewer)
     }
     func change(_ edit: (inout AIMine) -> Void) {
         var new = mine
         edit(&new)
         new.trim()
         mine = new
-        if let bytes = try? JSONEncoder().encode(new) { try? bytes.write(to: file("ai", viewer), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]) }
-    }
-    private func loadTaste() {
-        mine = (try? JSONDecoder().decode(AIMine.self, from: Data(contentsOf: file("ai", viewer)))) ?? AIMine()
-        picks = try? JSONDecoder().decode(PickList.self, from: Data(contentsOf: file("picks", viewer)))
-        func read(_ scope: String) -> TasteData? { try? JSONDecoder().decode(TasteData.self, from: Data(contentsOf: file("taste", scope))) }
-        // Titles picked as a guest move along with the first sign-in.
-        taste = read(viewer) ?? (signedIn && !onDeviceOnly ? read("guest") : nil).map { TasteData(marks: $0.marks, asked: $0.asked, hide: $0.hide) } ?? TasteData()
-        guard taste.imported != true else { return }
-        // Once: titles finished before the app kept watched marks.
-        for record in data.history.values where record.finished && !isWatched(record.id)
-            && (!record.post.isSeries || Date().timeIntervalSince(record.updated) > 14 * 86400) {
-            var mark = taste.marks[record.id] ?? TasteMark(post: record.post, date: record.updated)
-            mark.watchedOn = nil
-            mark.watched = true
-            taste.marks[record.id] = mark
-        }
-        taste.imported = true
-        saveTaste()
+        try? write(new, "ai", viewer)
     }
     /// Finished or marked as watched: the ones you liked first, then the latest. A rewatch in progress is under Continue Watching.
     var watchAgain: [Post] {
@@ -171,10 +182,7 @@ final class AppStore: ObservableObject {
         }.sorted { (liked($0), $0.date) > (liked($1), $1.date) }.map(\.post)
     }
     private func saveTaste() {
-        do {
-            try FileManager.default.createDirectory(at: dataURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(taste).write(to: file("taste", viewer), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { persistenceError = tr("Unable to save your taste.", "ذخیره سلیقه ممکن نیست.") }
+        do { try write(taste, "taste", viewer) } catch { persistenceError = tr("Unable to save your taste.", "ذخیره سلیقه ممکن نیست.") }
     }
     private func mark(_ post: Post, _ change: (inout TasteMark) -> Void) {
         let old = taste.marks[post.id], off = taste.off?[post.id] ?? .distantPast, times: TasteMark.Times = old?.times ?? (off, off, off), now = Date()
@@ -200,7 +208,7 @@ final class AppStore: ObservableObject {
     /// Makes 30nama's Favorites say the same as the opinions about these titles. After a sync nothing is added: whoever loved a title has
     /// done that already, and it may have been taken off on 30nama's own site since.
     private func followFavorites(_ posts: [Post], adding: Bool = true, telling: Bool = false) {
-        if onDeviceOnly { for post in posts { followOwnLists(post) }; return }
+        if onDeviceOnly { for post in posts { data.follow(taste.marks[post.id], post) }; saveData(); return }
         guard signedIn, !posts.isEmpty else { return }
         let viewer = viewer, before = favoriteWork
         favoriteWork = Task {
@@ -217,20 +225,23 @@ final class AppStore: ObservableObject {
             }
         }
     }
-    /// A profile of this device alone keeps its lists here, so they follow its marks.
-    private func followOwnLists(_ post: Post) {
-        let mark = taste.marks[post.id]
-        for (group, on) in [("favorite", mark?.opinion == .love), ("watchlist", mark?.watchlist == true)] where (data.lists?[group]?.contains { $0.id == post.id } == true) != on {
-            keepListed(post, group: group, on: on)
-        }
-    }
     /// What the viewer thinks of a title. `listed`: it is in 30nama's Favorites, perhaps from another app.
     func opinion(_ id: String, listed: Bool = false) -> Opinion? { taste.marks[id]?.opinion ?? (listed ? .love : nil) }
-    /// Hidden titles and genres leave every suggestion; Search and Browse show them dimmed.
+    /// Hidden titles and genres leave every suggestion. A hidden title is then only found by searching, dimmed; a hidden genre stays in Browse, dimmed.
     func hidden(_ post: Post) -> Hidden? {
-        if let mark = taste.marks[post.id], mark.rating < 0 { return .title }
+        if titleHidden(post.id) { return .title }
         guard let hide = taste.hide, !hide.isEmpty, let slugs = post.genreSlugs, let index = slugs.firstIndex(where: { hide[$0] != nil }) else { return nil }
         return .genre(slugs.count == post.genres.count ? post.genres[index] : hide[slugs[index]]?.name ?? "")
+    }
+    func titleHidden(_ id: String) -> Bool { taste.titles?[id] != nil }
+    /// Not for a list of picks: hidden, or disliked. Other lists still show what is only disliked.
+    func unwanted(_ post: Post) -> Bool { hidden(post) != nil || taste.marks[post.id]?.opinion == .dislike }
+    func hideTitle(_ post: Post, _ on: Bool) {
+        var titles = taste.titles ?? [:]
+        titles[post.id] = on ? HiddenTitle(post: post) : nil
+        taste.titles = titles
+        taste.off = (taste.off ?? [:]).merging(["t:" + post.id: Date()]) { $1 }.filter { !($0.key == "t:" + post.id && on) }
+        saveTaste()
     }
     func genreHidden(_ slug: String) -> Bool { taste.hide?[slug] != nil }
     func hideGenre(_ slug: String, _ name: String, _ on: Bool) {
@@ -242,7 +253,7 @@ final class AppStore: ObservableObject {
     }
     /// Brings back a title, and its genres when one of those is hidden.
     func show(_ post: Post) {
-        if opinion(post.id) == .dislike { rate(post, nil) }
+        if titleHidden(post.id) { hideTitle(post, false) }
         for slug in post.genreSlugs ?? [] where genreHidden(slug) { hideGenre(slug, "", false) }
     }
     func isWatched(_ id: String) -> Bool { taste.marks[id]?.watched == true }
@@ -251,6 +262,12 @@ final class AppStore: ObservableObject {
         if value && (data.history[post.id] != nil || data.serverProgress[post.id] != nil) && resume(post.id) != nil {
             Task { try? await dismiss(post) }
         }
+    }
+    /// Finished before, but it could not be told that nothing follows: a downloaded last episode, for example. A mark that was taken off since stays off.
+    func noteFinished(_ post: Post, _ catalogue: PlaybackCatalogue) {
+        guard !isWatched(post.id), !catalogue.partial, let last = catalogue.episodes.last, let record = data.history[post.id], record.finished,
+              !post.isSeries || last.matches(record), record.updated > taste.marks[post.id]?.times.watched ?? taste.off?[post.id] ?? .distantPast else { return }
+        setWatched(post, true)
     }
     func noteList(_ post: Post, group: String, on: Bool) {
         mark(post) { if group == "favorite" { $0.favorite = on } else { $0.watchlist = on } }
@@ -272,14 +289,11 @@ final class AppStore: ObservableObject {
             }
             else { marks[id] = nil; off[id] = Date() }
         }
-        taste = TasteData(marks: marks, asked: true, imported: true, hide: taste.hide, off: off)
+        taste = TasteData(marks: marks, asked: true, imported: true, hide: taste.hide, titles: taste.titles, off: off)
         saveTaste()
     }
     private func saveData() {
-        do {
-            try FileManager.default.createDirectory(at: dataURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(data).write(to: dataURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
-        } catch { persistenceError = tr("Unable to save local history.", "ذخیره تاریخچه ممکن نیست.") }
+        do { try write(data, "account", viewer) } catch { persistenceError = tr("Unable to save local history.", "ذخیره تاریخچه ممکن نیست.") }
     }
     private func configure() async {
         await provider.configure(token: session?.token ?? "", language: language)
@@ -404,9 +418,19 @@ final class AppStore: ObservableObject {
         data.recentSearches.removeAll { $0.caseInsensitiveCompare(query) == .orderedSame }
         data.recentSearches.insert(query, at: 0)
         data.recentSearches = Array(data.recentSearches.prefix(20))
+        data.searchedOn = (data.searchedOn ?? [:]).merging([query.lowercased(): Date()]) { $1 }.filter { item in data.recentSearches.contains { $0.lowercased() == item.key } }
+        data.clearedOn?[query.lowercased()] = nil
         saveData()
     }
-    func clearSearches() { data.recentSearches = []; saveData() }
+    func clearSearches() {
+        for term in data.recentSearches { data.clearedOn = (data.clearedOn ?? [:]).merging([term.lowercased(): Date()]) { $1 } }
+        data.recentSearches = []; data.searchedOn = nil
+        saveData()
+    }
+    /// Searches saved by an earlier version have no time of their own, and count as older than any other.
+    private static func searches(_ data: AccountData) -> [(term: String, date: Date)] {
+        data.recentSearches.enumerated().map { ($1, data.searchedOn?[$1.lowercased()] ?? Date(timeIntervalSince1970: Double(20 - min($0, 19)) / 1000)) }
+    }
 
     func observeServer(post: Post, value: JSONValue, observedAt: Date = Date()) {
         guard !onDeviceOnly else { return }
@@ -548,9 +572,84 @@ final class AppStore: ObservableObject {
         let hash = (key + ":" + (session?.account.id ?? "")).utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
         return String(hash, radix: 16)
     }
-    /// What this phone knows about the profile in use: where titles were left, marks, and what was taken back. See tizen-app/js/sync.js.
-    func syncOut(key: String, tap: Bool) -> [String: Any] {
-        func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+    private func ms(_ date: Date) -> Int64 { Int64((date.timeIntervalSince1970 * 1000).rounded()) }
+    /// Turns the TV's times into this device's. One of the two clocks may be wrong.
+    private func clock(_ value: JSONValue) -> (JSONValue) -> Date {
+        let now = Date(), apart = now.timeIntervalSince1970 - value["now"].double / 1000, shift = abs(apart) < 60 ? 0 : apart
+        return { min(now, Date(timeIntervalSince1970: $0.double / 1000 + shift)) }
+    }
+    /// The profile in use, then the others.
+    var everyone: [String] { [profileID] + profiles.map(\.id).filter { $0 != profileID } }
+    /// The profiles of this device, for a TV that puts them together with its own (`P.meet` in tizen-app/js/profiles.js).
+    func peopleOut(key: String) -> [String: Any] {
+        // When something last happened in a profile: what was used after it was deleted elsewhere stays.
+        func last(_ profile: Profile) -> Date {
+            let person = person(profile.id)
+            return [profile.changed, person.data.history.values.map(\.updated).max(), person.taste.marks.values.map(\.date).max(),
+                    person.taste.titles?.values.map(\.date).max(), person.taste.hide?.values.map(\.date).max()].compactMap { $0 }.max() ?? Date(timeIntervalSince1970: 0)
+        }
+        func wire(_ profile: Profile) -> [String: Any] { ["k": profile.mark, "name": profile.name, "color": profile.color, "t": profile.changed.map(ms) ?? 0, "last": ms(last(profile))] }
+        let people: [String: Any] = ["main": book.main.map { ["name": $0.name, "color": $0.color, "t": $0.changed.map(ms) ?? 0] as [String: Any] } ?? NSNull() as Any,
+                                     "list": book.list.map(wire), "gone": (book.gone ?? [:]).mapValues(ms)]
+        return ["now": ms(Date()), "acct": accountMark(key), "people": people]
+    }
+    /// Takes over what is newer among the TV's profiles, as the TV just did with the ones from here. Returns how many changed.
+    func meet(_ value: JSONValue) -> Int {
+        let when = clock(value), people = value["people"], never = Date(timeIntervalSince1970: 0)
+        var count = 0
+        for (mark, date) in people["gone"].object {
+            let at = when(date)
+            if let own = book.list.first(where: { $0.mark == mark }) {
+                // Somebody who is watching is not thrown out. What was used since stays, and the TV has taken it back already.
+                if own.id != profileID { removeProfile(own.id, at: at); count += 1 }
+            } else { book.gone = (book.gone ?? [:]).merging([mark: at]) { max($0, $1) } }
+        }
+        func take(_ own: inout Profile, _ item: JSONValue) {
+            let at = when(item["t"]), name = String(item["name"].text.trimmingCharacters(in: .whitespaces).prefix(20)), color = item["color"].text
+            guard !name.isEmpty, at > own.changed ?? never || own.name.isEmpty else { return }
+            if own.name != name || own.color != color && Profile.colors.contains(color) { count += 1 }
+            own.name = name
+            if Profile.colors.contains(color) { own.color = color }
+            own.changed = at
+        }
+        if !people["main"].isNull {
+            var main = book.main ?? Profile(name: "")
+            take(&main, people["main"])
+            if !main.name.isEmpty { book.main = main }
+        }
+        var met = Set<String>(), rest: [JSONValue] = []
+        for item in people["list"].array.prefix(10) {
+            let mark = item["k"].text
+            guard !mark.isEmpty, !item["name"].text.isEmpty else { continue }
+            if let gone = book.gone?[mark] {
+                guard max(when(item["t"]), when(item["last"])) > gone else { continue }
+                book.gone?[mark] = nil
+            }
+            if let index = book.list.firstIndex(where: { $0.mark == mark }) { met.insert(book.list[index].id); take(&book.list[index], item) } else { rest.append(item) }
+        }
+        for item in rest {
+            let mark = item["k"].text, name = item["name"].text.trimmingCharacters(in: .whitespaces)
+            // Made on both before they met: the same name is the same person.
+            if let index = book.list.firstIndex(where: { !met.contains($0.id) && $0.name.trimmingCharacters(in: .whitespaces).lowercased() == name.lowercased() }) {
+                met.insert(book.list[index].id)
+                if mark < book.list[index].mark { book.list[index].key = mark }
+                take(&book.list[index], item)
+            } else if profiles.count < Profile.limit {
+                let at = when(item["t"]), color = item["color"].text
+                let new = Profile(id: UUID().uuidString.lowercased(), name: String(name.prefix(20)), color: Profile.colors.contains(color) ? color : freeProfileColor, key: mark, changed: at > never ? at : nil)
+                met.insert(new.id)
+                book.list.append(new)
+                count += 1
+            }
+        }
+        if let gone = book.gone, gone.count > 50 { book.gone = Dictionary(uniqueKeysWithValues: gone.sorted { $0.value > $1.value }.prefix(50).map { ($0.key, $0.value) }) }
+        saveBook()
+        return count
+    }
+    /// What this phone knows about a profile: where titles were left, marks, and what was taken back. See tizen-app/js/sync.js.
+    func syncOut(_ id: String, key: String, tap: Bool) -> [String: Any] {
+        let person = person(id), profile = profiles.first { $0.id == id } ?? profiles[0]
+        let data = person.data, taste = person.taste, picks = person.picks, mine = person.mine
         var items: [[String: Any]] = []
         // Older history kept only the names of genres. The TV learns from their identifiers, which newer titles tell.
         var slugs: [String: String] = [:]
@@ -574,17 +673,19 @@ final class AppStore: ObservableObject {
         }
         var ai: Any = NSNull()
         if let picks { ai = ["t": ms(picks.date), "about": picks.about, "past": picks.past, "items": picks.items.map { ["p": $0.post.card(slugs), "w": $0.reason] as [String: Any] }] as [String: Any] }
-        return ["ai": ai, "me": mine.wire(ms), "now": ms(Date()), "acct": accountMark(key), "tap": tap, "make": tap,
-                "who": ["main": profileID.isEmpty, "name": profile.name, "color": profile.color] as [String: Any], "items": items,
+        return ["ai": ai, "me": mine.wire(ms) { $0.card(slugs) },
+                "find": ["on": Self.searches(data).map { ["q": $0.term, "t": ms($0.date)] as [String: Any] }, "off": (data.clearedOn ?? [:]).mapValues(ms)] as [String: Any],
+                "now": ms(Date()), "acct": accountMark(key), "tap": tap, "make": true,
+                "who": ["main": id.isEmpty, "k": profile.mark, "name": profile.name, "color": profile.color] as [String: Any], "items": items,
                 "gone": (data.dismissedOn ?? [:]).mapValues(ms), "off": (taste.off ?? [:]).mapValues(ms),
-                "hide": (taste.hide ?? [:]).mapValues { ["n": $0.name, "t": ms($0.date)] as [String: Any] }, "asked": taste.asked]
+                "hide": (taste.hide ?? [:]).mapValues { ["n": $0.name, "t": ms($0.date)] as [String: Any] }, "asked": taste.asked,
+                "titles": (taste.titles ?? [:]).values.sorted { $0.date > $1.date }.prefix(300).map { ["p": $0.post.card(slugs), "t": ms($0.date)] as [String: Any] }]
     }
     /// Takes over what is newer on the TV. Returns how many titles changed here.
-    func syncIn(_ value: JSONValue) -> Int {
-        let now = Date(), clock = now.timeIntervalSince1970 - value["now"].double / 1000
-        let shift = abs(clock) < 60 ? 0 : clock // one of the two clocks may be wrong
-        func when(_ value: JSONValue) -> Date { min(now, Date(timeIntervalSince1970: value.double / 1000 + shift)) }
-        var data = data, taste = taste, changed = Set<String>(), hearts: [String: Post] = [:]
+    func syncIn(_ value: JSONValue, _ id: String) -> Int {
+        guard id.isEmpty || book.list.contains(where: { $0.id == id }) else { return 0 }
+        let now = Date(), when = clock(value), person = person(id), kept = !id.isEmpty // a profile that 30nama does not know
+        var data = person.data, taste = person.taste, changed = Set<String>(), hearts: [String: Post] = [:]
         for item in value["items"].array {
             guard let post = Post(item["p"]) else { continue }
             let id = post.id, place = item["r"], mark = item["m"]
@@ -617,7 +718,7 @@ final class AppStore: ObservableObject {
                 // 30nama's Favorites hold the loved titles, and may still have what the older of the two answers put there.
                 let loved = taste.marks[id]?.opinion == .love
                 if loved != (own?.opinion == .love) || !took && loved != (rating >= 0 && love) { hearts[id] = own?.post ?? post }
-                if onDeviceOnly && took { hearts[id] = own?.post ?? post }
+                if kept && took { hearts[id] = own?.post ?? post }
             }
         }
         for (id, date) in value["gone"].object {
@@ -638,10 +739,23 @@ final class AppStore: ObservableObject {
             taste.hide = (taste.hide ?? [:]).merging([slug: HiddenGenre(name: genre["n"].text, date: at)]) { $1 }
             taste.off?["g:" + slug] = nil
         }
+        for item in value["titles"].array.prefix(400) {
+            guard let post = Post(item["p"]), item["t"].double > 0 else { continue }
+            let at = when(item["t"]), own = taste.titles?[post.id]
+            guard at > (own?.date ?? .distantPast).addingTimeInterval(0.002), at > taste.off?["t:" + post.id] ?? .distantPast else { continue }
+            taste.titles = (taste.titles ?? [:]).merging([post.id: HiddenTitle(post: own?.post ?? post, date: at)]) { $1 }
+            taste.off?["t:" + post.id] = nil
+            if own == nil { changed.insert(post.id) }
+        }
         for (key, date) in value["off"].object {
             let at = when(date), slug = key.hasPrefix("g:") ? String(key.dropFirst(2)) : nil
             guard at > taste.off?[key] ?? .distantPast else { continue }
-            if let slug {
+            if key.hasPrefix("t:") {
+                let id = String(key.dropFirst(2))
+                guard at > taste.titles?[id]?.date ?? .distantPast else { continue }
+                if taste.titles?[id] != nil { changed.insert(id) }
+                taste.titles?[id] = nil
+            } else if let slug {
                 guard at > taste.hide?[slug]?.date ?? .distantPast else { continue }
                 taste.hide?[slug] = nil
             } else if let own = taste.marks[key] {
@@ -652,28 +766,58 @@ final class AppStore: ObservableObject {
                 if own.times.watched <= at { new.watched = false }
                 if own.times.watchlist <= at { new.watchlist = false }
                 if (own.rating, own.watched, own.favorite, own.watchlist) != (new.rating, new.watched, new.favorite, new.watchlist) { changed.insert(key) }
-                if own.opinion == .love && new.opinion != .love || onDeviceOnly { hearts[key] = own.post }
+                if own.opinion == .love && new.opinion != .love || kept { hearts[key] = own.post }
                 taste.marks[key] = new.empty ? nil : new
                 if !new.empty { continue }
             }
             taste.off = (taste.off ?? [:]).merging([key: at]) { $1 }
         }
+        var picks = person.picks, mine = person.mine
         let ai = value["ai"], at = when(ai["t"])
         if !ai.isNull, at > (picks?.date ?? .distantPast).addingTimeInterval(1) {
             let items = ai["items"].array.compactMap { item in Post(item["p"]).map { PickList.Item(post: $0, reason: item["w"].text) } }
-            if !items.isEmpty { keep(PickList(date: at, about: ai["about"].text, items: items, past: ai["past"].array.map(\.text))) }
+            if !items.isEmpty { picks = PickList(date: at, about: ai["about"].text, items: items, past: ai["past"].array.map(\.text)) }
         }
-        let told = value["me"]
-        if !told.isNull {
-            var mine = mine
-            if mine.take(told, when) { change { $0 = mine } }
+        if !value["me"].isNull { _ = mine.take(value["me"], when) }
+        let find = value["find"]
+        if !find.isNull {
+            var terms = Dictionary(Self.searches(data).map { ($0.term.lowercased(), $0) }) { a, _ in a }, off = data.clearedOn ?? [:]
+            for item in find["on"].array.prefix(50) {
+                let term = String(item["q"].text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(100)), key = term.lowercased(), at = when(item["t"])
+                guard !term.isEmpty, item["t"].double > 0, at > off[key] ?? .distantPast, at > (terms[key]?.date ?? .distantPast).addingTimeInterval(1) else { continue }
+                terms[key] = (term, at); off[key] = nil
+            }
+            for (key, date) in find["off"].object {
+                let at = when(date)
+                guard at > off[key] ?? .distantPast, at > terms[key]?.date ?? .distantPast else { continue }
+                terms[key] = nil; off[key] = at
+            }
+            let list = terms.values.sorted { $0.date > $1.date }.prefix(20)
+            data.recentSearches = list.map(\.term)
+            data.searchedOn = Dictionary(uniqueKeysWithValues: list.map { ($0.term.lowercased(), $0.date) })
+            data.clearedOn = Dictionary(uniqueKeysWithValues: off.sorted { $0.value > $1.value }.prefix(100).map { ($0.key, $0.value) })
         }
         if value["asked"].truth { taste.asked = true } // titles were picked there, so they are not asked for here again
         for old in data.history.sorted(by: { $0.value.updated > $1.value.updated }).dropFirst(300) { data.history[old.key] = nil }
-        self.data = data
-        saveData()
-        if taste != self.taste { self.taste = taste; saveTaste() }
-        followFavorites(Array(hearts.values), adding: false)
+        // Its lists follow its marks.
+        if kept { for post in hearts.values { data.follow(taste.marks[post.id], post) } }
+        if id == profileID {
+            self.data = data
+            saveData()
+            if taste != self.taste { self.taste = taste; saveTaste() }
+            if let picks, picks != self.picks { keep(picks) }
+            if mine != self.mine { change { $0 = mine } }
+            if !kept { followFavorites(Array(hearts.values), adding: false) }
+        } else {
+            mine.trim()
+            let name = Self.viewer(scope, id)
+            do {
+                try write(data, "account", name)
+                if taste != person.taste { try write(taste, "taste", name) }
+                if let picks, picks != person.picks { try write(picks, "picks", name) }
+                if mine != person.mine { try write(mine, "ai", name) }
+            } catch { persistenceError = tr("Unable to save local history.", "ذخیره تاریخچه ممکن نیست.") }
+        }
         return changed.count
     }
 }

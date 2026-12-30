@@ -1,11 +1,24 @@
 package app.nama30.android.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonObject
 import kotlin.math.log10
 
-@Serializable
+@Serializable(with = CleanTitle::class)
 data class Localized(val english: String = "", val persian: String = "") {
     fun value(fa: Boolean) = if (fa) persian.ifEmpty { english } else english.ifEmpty { persian }
+}
+@Serializable
+private class SavedTitle(val english: String = "", val persian: String = "")
+/** What was saved before web codes were taken out is cleaned when it is read. */
+object CleanTitle : KSerializer<Localized> {
+    private val saved = SavedTitle.serializer()
+    override val descriptor = saved.descriptor
+    override fun serialize(encoder: Encoder, value: Localized) = encoder.encodeSerializableValue(saved, SavedTitle(value.english, value.persian))
+    override fun deserialize(decoder: Decoder) = decoder.decodeSerializableValue(saved).let { Localized(it.english.unescaped, it.persian.unescaped) }
 }
 
 @Serializable
@@ -34,11 +47,22 @@ data class Post(
     val anime: Boolean = false,
     val imdbID: String? = null,
 ) {
-    val metadata: String
-        get() = listOfNotNull(
-            imdb.ifEmpty { null }?.let { "IMDb $it" }, rottenTomatoes.ifEmpty { null }?.let { "RT $it%" },
-            metacritic.ifEmpty { null }?.let { "MC $it" }, year.ifEmpty { null }, runtime.ifEmpty { null }, age.ifEmpty { null },
-        ).joinToString(" · ")
+    /** Year, length and age rating. The scores are drawn by `ScoreBadges`. */
+    fun facts(fa: Boolean): String {
+        val minutes = runtime.toIntOrNull()
+        val length = if (minutes == null) runtime else listOfNotNull(
+            (minutes / 60).takeIf { it > 0 }?.let { "$it" + if (fa) " ساعت" else "h" }, (minutes % 60).takeIf { it > 0 }?.let { "$it" + if (fa) " دقیقه" else "m" }).joinToString(" ")
+        return listOf(year, length, age).filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+    /** Enough for a card on the TV, in 30nama's own form. `known`: identifiers of genres that this title has only by name. */
+    fun card(known: Map<String, String>): JsonObject {
+        val pairs = if (genreSlugs.size == genres.size) genres.zip(genreSlugs) else genres.mapNotNull { name -> known[name]?.let { name to it } }
+        return obj("id" to id, "title" to obj("english" to title.english, "local" to title.persian), "info" to obj("year" to year),
+            "image" to obj("poster" to obj("jpg" to obj("medium" to poster.orEmpty())), "cover" to obj("jpg" to cover.orEmpty())),
+            "options" to obj("is_series" to isSeries, "title_type" to if (anime) "anime" else "", "free_stream" to freeStream, "coming_soon" to comingSoon),
+            "genre" to pairs.map { obj("name" to it.first, "slug" to it.second) },
+            "score" to obj("imdb" to obj("score" to imdb, "votes" to votes, "link" to imdbID?.let { "https://www.imdb.com/title/$it" }.orEmpty())))
+    }
     val kind get() = if (anime) "anime" else if (isSeries) "series" else "movie"
     val score get() = imdb.toDoubleOrNull() ?: 0.0
     val yearNumber get() = year.take(4).toIntOrNull() ?: 0
@@ -115,9 +139,16 @@ data class Category(val id: String, val name: String) {
     }
 }
 
-/** Who is watching. The first profile is the 30nama account itself, with an empty id; the others are kept on this device only. */
+/** Who is watching. The first profile is the 30nama account itself, with an empty id; 30nama does not know the others. */
 @Serializable
-data class Profile(val id: String = "", val name: String = "", val color: String = COLORS[0]) {
+data class Profile(
+    val id: String = "", val name: String = "", val color: String = COLORS[0],
+    /** What the same profile is called on a TV, when the two met by name. */
+    val key: String? = null,
+    /** When the name or the colour was last chosen. */
+    val changed: Long = 0,
+) {
+    val mark get() = key ?: id
     companion object {
         const val LIMIT = 6
         val COLORS = listOf("#e5173f", "#2f7df6", "#17a673", "#f08c1a", "#8b5cf6", "#e0559f", "#0fa3b1", "#6b7785")
@@ -133,6 +164,8 @@ data class ProfileBook(
     val last: String = "",
     /** Somebody has chosen a profile on this device before. */
     val seen: Boolean = false,
+    /** Deleted profiles by their mark, and when, for a TV that still has them. */
+    val gone: Map<String, Long> = emptyMap(),
 )
 
 @Serializable
@@ -147,20 +180,49 @@ data class AccountData(
     val dismissed: Set<String> = emptySet(),
     /** Where a removed title stood, so watching it further on another device brings it back. */
     val dismissedAt: Map<String, DismissedPosition> = emptyMap(),
+    /** When it was removed, for a TV that still has it. */
+    val dismissedOn: Map<String, Long> = emptyMap(),
+    /** When each term was searched for or cleared, in small letters, so that this device and a TV can put theirs together. */
+    val searchedOn: Map<String, Long> = emptyMap(),
+    val clearedOn: Map<String, Long> = emptyMap(),
     /** Removals 30nama has not confirmed yet. */
     val pendingDismissals: Set<String> = emptySet(),
-    /** Watchlist and favorites of a profile kept on this device only, newest first. */
+    /** Watchlist and favorites of a profile that 30nama does not know, newest first. */
     val lists: Map<String, List<Post>> = emptyMap(),
-)
+) {
+    fun keepListed(post: Post, group: String, on: Boolean): AccountData {
+        val others = lists[group].orEmpty().filter { it.id != post.id }
+        return copy(lists = lists + (group to if (on) listOf(post) + others else others))
+    }
+    /** The lists of such a profile say the same as its marks. */
+    fun follow(mark: TasteMark?, post: Post): AccountData =
+        listOf("favorite" to (mark?.opinion == Opinion.LOVE), "watchlist" to (mark?.watchlist == true)).fold(this) { data, (group, on) ->
+            if (data.lists[group].orEmpty().any { it.id == post.id } == on) data else data.keepListed(post, group, on)
+        }
+}
+
+/** What the viewer thinks of a title. There is only ever one answer. */
+enum class Opinion(private val en: String, private val fa: String) {
+    DISLIKE("I Don’t Like This", "دوستش ندارم"), LIKE("I Like This", "دوستش دارم"), LOVE("Love This", "عاشقشم");
+    fun name(store: AppStore) = store.tr(en, fa)
+}
 
 @Serializable
 data class TasteMark(
     val post: Post,
-    /** 1 = like, -1 = hidden, 0 = no opinion. */
+    /** 1 = like, -1 = dislike, 0 = neither. A dislike never hides a title: `TasteData.titles` does. Love is `favorite`, so it is also in 30nama's own Favorites. */
     val rating: Int = 0,
     val watched: Boolean = false, val favorite: Boolean = false, val watchlist: Boolean = false,
     val date: Long = System.currentTimeMillis(),
+    /** When each part was said. A sync with the TV keeps the newest of each, so a like there does not undo a watched mark from here.
+     *  Marks from before this have only `date`, which counts for what they do say. */
+    val rated: Long? = null, val watchedOn: Long? = null, val listedOn: Long? = null,
 ) {
+    class Times(val opinion: Long, val watched: Long, val watchlist: Long)
+    val times get() = Times(rated ?: if (rating != 0 || favorite) date else 0, watchedOn ?: if (watched) date else 0, listedOn ?: if (watchlist) date else 0)
+    /** Titles that were both liked and a favorite, from before there was one button, count as loved. */
+    val opinion get() = if (rating < 0) Opinion.DISLIKE else if (favorite) Opinion.LOVE else if (rating > 0) Opinion.LIKE else null
+    fun says(other: TasteMark?) = rating == (other?.rating ?: 0) && watched == (other?.watched ?: false) && favorite == (other?.favorite ?: false) && watchlist == (other?.watchlist ?: false)
     val empty get() = rating == 0 && !watched && !favorite && !watchlist
 }
 
@@ -168,15 +230,24 @@ data class TasteMark(
 data class HiddenGenre(val name: String, val date: Long = System.currentTimeMillis())
 
 @Serializable
+data class HiddenTitle(val post: Post, val date: Long = System.currentTimeMillis())
+
+@Serializable
 data class TasteData(
     val marks: Map<String, TasteMark> = emptyMap(),
     /** The "pick a few titles you like" question has been answered or skipped. */
     val asked: Boolean = false,
-    /** Genres hidden with "Don't Show", by identifier. Hidden titles are the marks with a rating below 0. */
+    /** Hidden genres, by identifier. */
     val hide: Map<String, HiddenGenre> = emptyMap(),
+    /** Hidden titles, by identifier. They have nothing to do with the opinion about a title. */
+    val titles: Map<String, HiddenTitle> = emptyMap(),
+    /** When a mark, a hidden genre ("g:" and its identifier) or a hidden title ("t:" and its identifier) was taken back, for a TV that still has it. */
+    val off: Map<String, Long> = emptyMap(),
+    /** Up to 1.9.0 a rating below 0 meant "hidden". Those titles have moved to `titles`. */
+    val moved: Boolean = false,
 )
 
-/** Why a title is not suggested. An empty genre means the title itself is hidden. */
+/** Why a title is not shown. An empty genre means the title itself is hidden. */
 data class Hidden(val genre: String? = null) {
-    fun note(store: AppStore) = if (genre == null) store.tr("You hid this", "پنهان کرده‌اید") else store.tr("You hid $genre", "$genre را پنهان کرده‌اید")
+    fun note(store: AppStore) = if (genre == null) store.tr("You hid this title", "این عنوان را پنهان کرده‌اید") else store.tr("You hid $genre", "$genre را پنهان کرده‌اید")
 }

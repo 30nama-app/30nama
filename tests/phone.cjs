@@ -117,6 +117,21 @@ const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(bo
       const back = (await sync({ items: [] })).items.find(x => x.id === '520').m; assert.ok(back.f === 1 && back.to > back.tw && back.tw > 0, JSON.stringify(back));
       await tv.evaluate(() => N.phone.sync()); await ph.waitForTimeout(900); assert.ok((await (await fetch(url + '/state')).json()).sync > Date.now() - 9000, 'the TV can ask too');
       await sync({}); assert.ok(await tv.evaluate(() => document.querySelector('#toast').textContent === N.t('syncDone')));
+      // The profiles of both come together: made here or there, renamed, and deleted. What was used after it was deleted stays.
+      const people = async (list, gone) => (await sync({ who: null, people: { main: { name: 'Me', color: '#2f7df6', t: 5 }, list, gone: gone || {} } })).people, names = p => p.list.map(x => x.name).sort().join();
+      await tv.evaluate(() => { N.profiles.save(undefined, 'Tv only', '#17a673'); N.profiles.save(undefined, 'Both', '#17a673'); });
+      let met = await people([{ k: 'aaa', name: 'both', color: '#e5173f', t: Date.now() + 9, last: Date.now() }, { k: 'bbb', name: 'Phone only', color: '#e5173f', t: 5, last: 5 }, { k: '__proto__', name: 'x', t: 1 }, null]);
+      assert.strictEqual(names(met), 'Phone only,Tv only,both'); assert.ok(met.list.some(x => x.k === 'aaa' || x.name === 'both')); assert.strictEqual(met.main.name, 'Me');
+      await sync({ who: { k: 'bbb', name: 'Phone only' }, items: [{ id: '530', p: card('530', 'Theirs'), r: place(1, 88, Date.now()) }] });
+      met = await people([{ k: 'bbb', name: 'Renamed', color: '#e5173f', t: Date.now(), last: Date.now() }]); assert.ok(names(met).includes('Renamed') && !names(met).includes('Phone only'));
+      assert.ok((await sync({ who: { k: 'bbb', name: 'Renamed' } })).items.some(x => x.id === '530'), 'renamed: keeps everything');
+      met = await people([], { bbb: 1000 }); assert.ok(names(met).includes('Renamed'), 'used after it was deleted: stays');
+      met = await people([], { bbb: Date.now() + 2000 }); assert.ok(!names(met).includes('Renamed') && met.gone.bbb); assert.deepStrictEqual(await sync({ make: true, who: { k: 'bbb', name: 'Renamed' } }), { error: 'profile' });
+      const tvOnly = met.list.find(x => x.name === 'Tv only').k; met = await tv.evaluate(() => { N.profiles.all().slice(1).forEach(p => N.profiles.remove(p.id)); return N.profiles.wire(); }); assert.ok(met.gone[tvOnly] && !met.list.length);
+      met = await people([{ k: tvOnly, name: 'Tv only', color: '#17a673', t: 5, last: 5 }]); assert.strictEqual(names(met), '', 'deleted here: does not come back');
+      // the logo syncs, but the rail never starts there
+      await tv.evaluate(() => { N.go('home', {}, { reset: true }); }); await tv.waitForFunction(() => N.nav.cur && N.nav.cur.classList.contains('f') && N.nav.cur.offsetWidth); await tv.waitForTimeout(900); await tv.evaluate(() => N.rail.enter()); assert.ok(await tv.evaluate(() => N.nav.cur.classList.contains('ri')));
+      for (let i = 0; i < 12; i++) await tv.keyboard.press('ArrowUp'); assert.strictEqual(await tv.evaluate(() => N.nav.cur && N.nav.cur.className + '|' + N.nav.cur._key + '|' + N.rail.open + '|' + N.where() + '|' + N.nav.scopes.length), 'rail-brand focus|undefined|true|home|0'); await tv.keyboard.press('ArrowDown'); assert.ok(await tv.evaluate(() => N.nav.cur === N.rail.items[0])); await tv.evaluate(() => N.rail.close(true));
       await tv.evaluate(() => { N.progress.clear(); N.wp.clear(); N.store.del('gone'); N.store.del('taste'); N.taste.reload(); N.taste.finish([]); });
 
       // Results have pictures on the phone. A tap plays the title on the TV, and then the phone is the remote.

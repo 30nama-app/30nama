@@ -21,6 +21,7 @@ import app.nama30.media.EngineKind
 import app.nama30.media.ExoEngine
 import app.nama30.media.MediaEngine
 import app.nama30.media.MediaTrack
+import app.nama30.media.Ready
 import app.nama30.media.UnplayableTracks
 import app.nama30.media.VlcEngine
 import kotlinx.coroutines.CancellationException
@@ -66,6 +67,15 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         private set
     /** The second up to which the film is downloaded. */
     var buffered by mutableDoubleStateOf(0.0)
+    var ready by mutableStateOf<Ready?>(null)
+        private set
+    /** Set while the film waits until this many seconds are ready. */
+    var goal by mutableStateOf<Double?>(null)
+        private set
+    private var goalEnds = 0L
+    private var goalLast = 0L
+    private var goalNext = 20.0
+    private var calm = 0L
         private set
     var actualWidth = 0
         private set
@@ -162,6 +172,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         if (closed || wantPlaying == value) return
         wantPlaying = value
         paused = !value
+        goal = null // pausing, and playing again, ends the wait
         if (loading || problem != null) return
         if (value) { guard.take(); engine.play(speed) } else { engine.pause(); report(final = true) }
     }
@@ -201,6 +212,8 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         loading = true
         elapsed = position
         buffered = 0.0
+        ready = null
+        goalNext = 20.0
         pendingPosition = position
         duration = 0.0
         ended = false
@@ -273,6 +286,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         offset = Prefs.offset(offsetKey) ?: Prefs.offset(baseOffsetKey) ?: 0f
         loading = true
         waiting = false
+        goal = null
         pendingPosition = position
         problem = null
         try {
@@ -291,6 +305,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
             embeddedTracks.firstOrNull { it.name == priorSubtitle }?.let { subtitle = "embedded:" + it.id }
             loading = false
             opened = now()
+            calm = now() + 4000
             lastReport = now()
             if (wantPlaying) engine.play(speed) else engine.pause()
             paused = !wantPlaying
@@ -484,8 +499,26 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         val value = max(0.0, if (duration > 0) to.coerceAtMost(duration) else to)
         if (ended) return start(index, value)
         elapsed = value
+        if (goal != null) release()
+        calm = now() + 4000
+        goalNext = 20.0
         engine.seek(value)
         report(final = true, at = value)
+    }
+    /** The download is slower than the film. One longer wait is better than a stop every few seconds, and each further one is longer. Same as on iPhone. */
+    private fun hold(film: Ready) {
+        if (now() < calm || film.bytes > max(8_388_608.0, film.need * 2) || elapsed + film.seconds >= duration - 1) return
+        if (now() - goalLast > 300_000) goalNext = 20.0
+        goal = minOf(goalNext, film.limit * 0.8 / film.need, duration - elapsed) // not more than fits, and not beyond the end
+        goalNext = (goalNext + 20).coerceAtMost(60.0)
+        goalEnds = now() + 90_000
+        engine.pause()
+    }
+    private fun release() {
+        goal = null
+        goalLast = now()
+        calm = now() + 8000
+        if (wantPlaying) engine.play(speed)
     }
     private fun tick() {
         if (closed || loading || problem != null) return
@@ -505,8 +538,16 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         duration = engine.duration
         actualHeight = engine.height
         actualWidth = engine.width
-        waiting = !paused && engine.buffering
-        if (++ticks % 4 == 0) engine.buffered.let { if (abs(it - buffered) >= 1) buffered = it }
+        val stalled = !paused && goal == null && engine.buffering
+        waiting = stalled || goal != null
+        if (++ticks % 4 == 0) {
+            engine.buffered.let { if (abs(it - buffered) >= 1) buffered = it }
+            val film = engine.film
+            ready = film
+            val goal = goal
+            if (goal != null) { if (film == null || film.seconds >= goal || elapsed + film.seconds >= duration - 1 || now() > goalEnds) release() }
+            else if (stalled && film != null) hold(film)
+        }
         if (ticks % 8 == 0) {
             if (audioTracks != engine.audio) audioTracks = engine.audio
             activeAudio = engine.selectedAudio
@@ -532,6 +573,8 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
     fun close() {
         if (closed) return
         report(final = true)
+        // Left during the credits of the last episode: the series is done.
+        if (post.isSeries && !loading && !offline && !partial && index == episodes.lastIndex && engine.duration > 0 && engine.time / engine.duration >= 0.9 && !store.isWatched(post.id)) store.setWatched(post, true)
         closed = true
         generation++
         scope.cancel()

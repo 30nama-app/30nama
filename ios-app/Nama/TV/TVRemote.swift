@@ -7,6 +7,8 @@ struct TVRemoteView: View {
     @ObservedObject private var tv = TVLink.shared
     @State private var scrub: Double?
     @State private var side = Side.titles
+    /// Titles are described to AI instead of searched by name.
+    @State private var asking = false
     /// "Watch Here": the film goes on on this device.
     @State private var here: PlaybackRequest?
 
@@ -53,7 +55,7 @@ struct TVRemoteView: View {
                 else {
                     if let film = state.play { playing(film, state).padding(.horizontal, 20).frame(maxWidth: 560) }
                     else if let last = state.last { resume(last).padding(.horizontal, 20).frame(maxWidth: 560) }
-                    TVTitles(playing: state.play != nil)
+                    TVTitles(playing: state.play != nil, asking: $asking)
                 }
             }
         } else if tv.power == true {
@@ -429,11 +431,12 @@ struct SeekBar: View {
     }
 }
 
-/// Something to play on the TV: a search, and the lists the viewer is most likely to choose from.
+/// Something to play on the TV: a search by name, a description for AI, and the lists the viewer is most likely to choose from.
 private struct TVTitles: View {
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var discover = Discover.shared
     let playing: Bool
+    @Binding var asking: Bool
     @State private var text = ""
     @State private var found: [Post] = []
     @State private var looking = false
@@ -442,7 +445,30 @@ private struct TVTitles: View {
     @FocusState private var typing: Bool
     private var wanted: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: asking ? 16 : 24) {
+            HStack(spacing: 8) {
+                way(store.tr("By Title", "با نام"), "magnifyingglass", on: !asking) { asking = false }
+                way(store.tr("Ask AI", "از هوش مصنوعی"), "sparkles", on: asking) { asking = true }
+            }.padding(.horizontal, 20).padding(.bottom, asking ? 0 : -10)
+            if asking { AskPanel(text: $text, typing: $typing, remote: true).padding(.horizontal, 20) } else { titles }
+        }
+        .task(id: "\(wanted)-\(asking)-\(store.viewer)") { if !asking { await search() } }
+        .onChange(of: store.data.dismissed) { _, gone in records.removeAll { gone.contains($0.id) } }
+        .onChange(of: playing) { _, on in if on { typing = false; if !asking { text = "" } } } // found and started
+        .task(id: store.viewer) {
+            let progress = store.signedIn ? try? await store.request("continue_watching", ttl: 90, retry: false) : nil
+            guard !Task.isCancelled else { return }
+            records = progress.map(store.continueWatching) ?? store.data.history.values.filter { !$0.finished && !store.data.dismissed.contains($0.id) }.sorted { $0.updated > $1.updated }
+        }
+    }
+    /// One of the two ways to find something.
+    private func way(_ name: String, _ icon: String, on: Bool, _ choose: @escaping () -> Void) -> some View {
+        Button { withAnimation(.easeOut(duration: 0.2), choose) } label: {
+            Label(name, systemImage: icon).font(.subheadline.weight(.semibold)).foregroundStyle(on ? .black : .white).padding(.horizontal, 14).frame(height: 36)
+                .background(on ? Color.white : .white.opacity(0.1), in: Capsule()).contentShape(Rectangle().inset(by: -4))
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
+    }
+    @ViewBuilder private var titles: some View {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField(playing ? store.tr("Play something else on the TV", "پخش چیز دیگری در تلویزیون") : store.tr("Find something to play on the TV", "پیدا کردن عنوانی برای پخش در تلویزیون"), text: $text)
@@ -457,6 +483,7 @@ private struct TVTitles: View {
                     if looking { ProgressView().frame(maxWidth: .infinity) }
                     else if let problem { Text(problem).foregroundStyle(.secondary) }
                     else if found.isEmpty { Text(store.tr("No matching titles", "عنوانی یافت نشد")).foregroundStyle(.secondary) }
+                    if !looking { describe }
                 }.padding(.horizontal, 20)
             } else {
                 rail(store.tr("Continue Watching", "ادامه تماشا"), records.filter { !$0.finished }.map(\.post), own: true, Dictionary(records.map { ($0.id, $0.fraction) }) { a, _ in a })
@@ -464,15 +491,23 @@ private struct TVTitles: View {
                 rail(store.tr("Watchlist", "فهرست تماشا"), watchlist, own: true)
                 ForEach(discover.rows.prefix(2)) { rail($0.title.value(store.fa), $0.posts) }
             }
-        }
-        .task(id: "\(wanted)-\(store.viewer)") { await search() }
-        .onChange(of: store.data.dismissed) { _, gone in records.removeAll { gone.contains($0.id) } }
-        .onChange(of: playing) { _, on in if on { text = ""; typing = false } } // found and started
-        .task(id: store.viewer) {
-            let progress = store.signedIn ? try? await store.request("continue_watching", ttl: 90, retry: false) : nil
-            guard !Task.isCancelled else { return }
-            records = progress.map(store.continueWatching) ?? store.data.history.values.filter { !$0.finished && !store.data.dismissed.contains($0.id) }.sorted { $0.updated > $1.updated }
-        }
+    }
+    /// What was typed is a description rather than a name.
+    private var describe: some View {
+        Button {
+            let question = wanted
+            typing = false
+            withAnimation(.easeOut(duration: 0.2)) { asking = true }
+            guard AskKey.shared.saved else { return } // the words wait while the key is added
+            text = ""
+            AskModel.shared.restart(store); AskModel.shared.ask(question, store)
+        } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles").foregroundStyle(Theme.red)
+                Text(store.tr("Ask AI for “\(wanted)”", "از هوش مصنوعی بپرسید: «\(wanted)»")).font(.subheadline.weight(.medium)).lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }.padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 12)).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
     private var watchlist: [Post] {
         let own = store.taste.marks.values.filter(\.watchlist).sorted { $0.date > $1.date }.map(\.post)
@@ -525,7 +560,7 @@ private struct TVTitles: View {
 }
 
 /// Plays a title on the TV at once.
-private struct PlayBadge: View {
+struct PlayBadge: View {
     @EnvironmentObject private var store: AppStore
     let post: Post
     let size: CGFloat
@@ -590,13 +625,13 @@ struct TVSettingsView: View {
                 Section {
                     Button { act(store.tr("Syncing", "همگام‌سازی")) { () async throws -> String in
                         let count = try await tv.sync(tap: true)
-                        return count == 0 ? store.tr("Both are already the same.", "هر دو یکی هستند.") : store.tr("Done. \(count) titles brought up to date.", "انجام شد. \(count) عنوان به‌روز شد.")
+                        return count == 0 ? store.tr("Both are already the same.", "هر دو یکی هستند.") : store.tr("Done. \(count) things brought up to date.", "انجام شد. \(count) مورد به‌روز شد.")
                     } } label: { Label(store.tr("Sync Now", "همگام‌سازی"), systemImage: "arrow.triangle.2.circlepath") }.disabled(working != nil)
                     if let date = tv.synced { LabeledContent(store.tr("Last Sync", "آخرین همگام‌سازی"), value: date.formatted(date: .omitted, time: .shortened)) }
                     else if let problem = tv.syncProblem, result == nil { Text(problem).font(.footnote).foregroundStyle(.secondary) }
                 } footer: {
-                    Text(store.tr("Where you left each title, watched marks, likes and hidden titles become the same on both, for the profile \(store.profile.name). It also happens by itself while both apps are open.",
-                                  "جایی که هر عنوان را رها کردید، دیده‌شده‌ها، پسندها و پنهان‌ها برای پروفایل \(store.profile.name) در هر دو یکی می‌شوند. وقتی هر دو برنامه باز باشند خودکار هم انجام می‌شود."))
+                    Text(store.tr("Where you left each title, ratings, lists, hidden titles, recent searches and everything AI has for you become the same on both, for every profile. Profiles made, renamed or deleted on one follow on the other. Only the OpenAI key stays on each device. It happens by itself whenever both apps are open. Sync Now does it at once.",
+                                  "جای هر عنوان، نظرها، فهرست‌ها، پنهان‌ها، جستجوهای اخیر و هر چه هوش مصنوعی برای شما دارد، برای همهٔ پروفایل‌ها در هر دو یکی می‌شوند. ساختن، تغییر نام یا حذف پروفایل در یکی، در دیگری هم انجام می‌شود. فقط کلید OpenAI در هر دستگاه جدا می‌ماند. هر وقت هر دو برنامه باز باشند خودکار انجام می‌شود. این دکمه همان لحظه انجامش می‌دهد."))
                 }
                 Section {
                     if tv.allowed { Label(store.tr("The TV allowed this device", "تلویزیون به این دستگاه اجازه داده است"), systemImage: "checkmark.circle.fill").foregroundStyle(.green) }

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -23,12 +24,14 @@ import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.lazy.LazyColumn
@@ -56,13 +59,18 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nama30.android.R
+import app.nama30.android.ask.TitleVerdict
 import app.nama30.android.core.AppStore
+import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
 import app.nama30.android.core.Prefs
 import app.nama30.android.core.ProviderError
@@ -83,6 +91,9 @@ import app.nama30.android.player.PlaybackCatalogue
 import app.nama30.android.player.PlaybackRequest
 import app.nama30.android.player.PlayerActivity
 import app.nama30.android.player.natural
+import app.nama30.android.tv.PlayOnTVPill
+import app.nama30.android.tv.PlayOnTVRow
+import app.nama30.android.tv.TVLink
 import app.nama30.media.Device
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -159,6 +170,7 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
                 else if (store.signedIn || post.freeStream || post.freeDownload) try { catalogue = store.playback(post) }
                     catch (problem: CancellationException) { throw problem } catch (problem: Exception) { playbackError = problem.readable }
                 episodes.getOrNull(resumeIndex)?.let { season = it.season }
+                catalogue?.let { store.noteFinished(post, it) }
                 launch { stills = EpisodeStills.load(post, episodes) }
                 if (detail == null) error = store.tr("Some title details are unavailable.", "برخی جزئیات در دسترس نیست.")
                 fetching = false
@@ -197,13 +209,13 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
         fetching = false
     }
     private fun position(episode: Episode) = resume?.takeIf(episode::matches)?.time ?: 0.0
-    fun toggle(group: String) {
+    fun toggleWatchlist() {
         if (!store.signedIn) { store.loginPresented = true; return }
         changing = true
         scope.launch {
             try {
-                store.setListed(post, group, if (group == "watchlist") !watchlist else !favorite)
-                if (group == "watchlist") watchlist = !watchlist else favorite = !favorite
+                store.setListed(post, "watchlist", !watchlist)
+                watchlist = !watchlist
             } catch (problem: CancellationException) { throw problem } catch (problem: Exception) { error = problem.readable }
             changing = false
         }
@@ -219,8 +231,12 @@ fun DetailPage(screen: Screen.Title) {
     val model = held("detail") { DetailModel(screen.post, screen.play, store, it.scope, context.applicationContext) }
     LaunchedEffect(store.language) { model.show() }
     var removing by remember { mutableStateOf(emptyList<DownloadRecord>()) }
+    var forgetting by remember { mutableStateOf(false) }
     val post = model.post
     val resume = model.resume
+    if (forgetting) Confirm(store.tr("Remove from Continue Watching?", "از ادامه تماشا حذف شود؟"), store.tr("Remove", "حذف"), { forgetting = false },
+        store.tr("As if you never played it: your place is forgotten, and it leaves History and the AI picks. Your rating stays.",
+            "انگار هرگز پخش نشده: جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما می‌ماند.")) { store.dismiss(post) }
     val saved = model.saved
     val title = post.title.value(store.fa)
     if (removing.isNotEmpty()) Confirm(if (removing.size > 1) store.tr("Delete ${removing.size} downloads?", "${removing.size} دانلود حذف شود؟") else store.tr("Delete this download?", "این دانلود حذف شود؟"),
@@ -246,14 +262,16 @@ fun DetailPage(screen: Screen.Title) {
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), Arrangement.spacedBy(14.dp)) {
                     val other = post.title.value(!store.fa)
                     if (other != title && other.isNotEmpty()) Text(other, color = Theme.quiet, fontSize = 19.sp)
-                    if (post.metadata.isNotEmpty()) Text(post.metadata, color = Theme.quiet, fontSize = 14.sp)
+                    ScoreBadges(post)
+                    post.facts(store.fa).takeIf { it.isNotEmpty() }?.let { Text(it, color = Theme.quiet, fontSize = 14.sp) }
                     if (post.genres.isNotEmpty()) Text(post.genres.joinToString(" · "), color = Theme.quiet, fontSize = 14.sp)
                     Actions(model)
-                    Qualities(model)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { Qualities(model); PlayOnTVPill(post) }
+                    if (store.listProblem == post.id) Note(store.tr("Your rating is saved, but your Favorites on 30nama could not be updated.", "نظر شما ذخیره شد، ولی علاقه‌مندی‌های شما در ۳۰نما به‌روز نشد."), R.drawable.ic_warning)
                     store.hidden(post)?.let { hidden ->
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Glyph(R.drawable.ic_block, size = 18.dp, tint = Theme.quiet)
-                            Text(hidden.note(store) + store.tr(". It is not suggested.", "؛ پیشنهاد نمی‌شود."), Modifier.weight(1f), Theme.quiet, fontSize = 14.sp)
+                            Text(hidden.note(store), Modifier.weight(1f), Theme.quiet, fontSize = 14.sp)
                             TextButton({ store.show(post) }) { Text(store.tr("Show Again", "نمایش دوباره"), color = Theme.red) }
                         }
                     }
@@ -266,8 +284,15 @@ fun DetailPage(screen: Screen.Title) {
                     if (model.fetching) Loading(8.dp)
                     model.error?.let { Retry(it) { model.load() } }
                     model.playbackError?.let { Retry(it) { model.load() } }
-                    if (resume != null) Progress(resume.fraction)
+                    if (store.started(post.id)) Column {
+                        if (resume != null) Progress(resume.fraction)
+                        Row(Modifier.clickable(role = Role.Button) { forgetting = true }.heightIn(min = 44.dp), Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                            Glyph(R.drawable.ic_close, size = 16.dp, tint = Theme.quiet)
+                            Text(store.tr("Remove from Continue Watching", "حذف از ادامه تماشا"), color = Theme.quiet, fontSize = 14.sp)
+                        }
+                    }
                     Text(post.plot.value(store.fa), fontSize = 16.sp, lineHeight = 24.sp)
+                    TitleVerdict(post)
                     if (post.cast.isNotEmpty()) {
                         Text(store.tr("Cast", "بازیگران"), fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(post.cast.joinToString(" · "), color = Theme.quiet, fontSize = 15.sp, lineHeight = 22.sp)
@@ -297,13 +322,14 @@ private fun EpisodeRow(index: Int, episode: Episode, model: DetailModel, onPlay:
     val record = model.savedRecord(episode)
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clip(RoundedCornerShape(10.dp)).background(Theme.card)
-        .combinedClickable(onLongClick = if (record != null) ({ menu = true }) else null, onClick = onPlay).heightIn(min = 64.dp).padding(12.dp),
+        .combinedClickable(onLongClick = if (record != null || TVLink.connected) ({ menu = true }) else null, onClick = onPlay).heightIn(min = 64.dp).padding(12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
         EpisodeLabel(episode, model.stills[index], Modifier.weight(1f), model.resume?.takeIf(episode::matches)?.fraction)
         if (record != null) IconButton(R.drawable.ic_check_circle_fill, store.tr("Downloaded", "دانلود شده"), tint = Theme.green) { menu = true }
         Box {
             Glyph(R.drawable.ic_chevron_right, size = 20.dp, tint = Theme.quiet)
             DropdownMenu(menu, { menu = false }, containerColor = Theme.card) {
+                PlayOnTVRow(model.post, episode) { menu = false }
                 if (record != null) MenuRow(store.tr("Delete Download", "حذف دانلود"), R.drawable.ic_delete, Theme.red) { menu = false; onDelete(record) }
             }
         }
@@ -367,20 +393,17 @@ private fun Actions(model: DetailModel) = BoxWithConstraints {
     val store = LocalStore.current
     val post = model.post
     val wide = maxWidth >= 372.dp
-    var menu by remember { mutableStateOf(false) }
     // What the eye button just did, shown for a moment.
     var wording by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(wording) { if (wording != null) { delay(2000); wording = null } }
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
         PlayButton(if (model.resume != null) store.tr("Resume", "ادامه") else store.tr("Play", "پخش"), wide, !model.waitingToPlay) { model.play() }
         val ready = !model.changing && (!store.signedIn || model.membershipLoaded)
-        ActionIcon(if (model.watchlist) R.drawable.ic_bookmark_fill else R.drawable.ic_bookmark, store.tr("Watchlist", "لیست تماشا"), model.watchlist, ready) { model.toggle("watchlist") }
-        ActionIcon(if (model.favorite) R.drawable.ic_favorite_fill else R.drawable.ic_favorite, store.tr("Favorites", "علاقه‌مندی‌ها"), model.favorite, ready) { model.toggle("favorite") }
+        ActionIcon(if (model.watchlist) R.drawable.ic_bookmark_fill else R.drawable.ic_bookmark, store.tr("Watchlist", "لیست تماشا"), model.watchlist, ready) { model.toggleWatchlist() }
+        RateButton(model)
         if (store.signedIn || post.freeDownload) ActionIcon(R.drawable.ic_download, store.tr("Download", "دانلود"), false) {
             Nav.overlay = Overlay.DownloadPicker(post, model.episodes.getOrNull(model.resumeIndex)?.id.orEmpty())
         }
-        val liked = (store.taste.marks[post.id]?.rating ?: 0) > 0
-        ActionIcon(if (liked) R.drawable.ic_thumb_up_fill else R.drawable.ic_thumb_up, if (liked) store.tr("Remove Like", "حذف پسند") else store.tr("I Like This", "دوستش دارم"), liked) { store.rate(post, if (liked) 0 else 1) }
         val watched = store.isWatched(post.id)
         Box {
             ActionIcon(if (watched) R.drawable.ic_visibility_fill else R.drawable.ic_visibility, if (watched) store.tr("Watched", "دیده شده") else store.tr("Mark as Watched", "علامت‌گذاری به عنوان دیده شده"), watched) {
@@ -393,10 +416,32 @@ private fun Actions(model: DetailModel) = BoxWithConstraints {
                 Text(last, Modifier.background(Theme.card, CircleShape).padding(horizontal = 9.dp, vertical = 5.dp), fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
             }
         }
-        Box {
-            ActionIcon(R.drawable.ic_block, store.tr("Don't Show", "نشان نده"), store.hidden(post) != null) { menu = true }
-            DropdownMenu(menu, { menu = false }, containerColor = Theme.card) { HideRows(post) { menu = false } }
+    }
+}
+/** One button for what you think of a title. It opens three choices; pressing the current one again takes it back. */
+@Composable
+private fun RateButton(model: DetailModel) = Box {
+    val store = LocalStore.current
+    val post = model.post
+    val opinion = store.opinion(post.id, model.favorite)
+    var open by remember { mutableStateOf(false) }
+    ActionIcon(opinion?.filled ?: R.drawable.ic_thumb_up, store.tr("Rate", "نظر شما") + if (opinion == null) "" else ": " + opinion.name(store), opinion != null) { open = true }
+    DropdownMenu(open, { open = false }, containerColor = Theme.card) {
+        Row(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 12.dp), Arrangement.spacedBy(6.dp)) {
+            for (value in Opinion.entries) {
+                val on = value == opinion
+                Column(Modifier.width(84.dp).clickable(role = Role.Button) {
+                    store.rate(post, if (on) null else value)
+                    model.favorite = false // from here on this device's own answer counts
+                    open = false
+                }.semantics { selected = on }, Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally) {
+                    Box(Modifier.size(54.dp).background(if (on) Theme.red else Color.White.copy(alpha = 0.12f), CircleShape), Alignment.Center) { Glyph(if (on) value.filled else value.icon, size = 26.dp) }
+                    Text(value.name(store), fontSize = 12.sp, lineHeight = 16.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, textAlign = TextAlign.Center, maxLines = 2)
+                }
+            }
         }
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Color.White.copy(alpha = 0.12f)))
+        HideRows(post) { open = false }
     }
 }
 @Composable

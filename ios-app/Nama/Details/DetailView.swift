@@ -62,7 +62,9 @@ struct DetailView: View {
                 VStack(alignment: .leading, spacing: 15) {
                     let other = post.title.value(!store.fa)
                     if other != post.title.value(store.fa) && !other.isEmpty { Text(other).font(.title3).foregroundStyle(.secondary) }
-                    if !post.metadata.isEmpty { Text(post.metadata).font(.subheadline).foregroundStyle(.secondary) }
+                    if post.hasScores { ScoreBadges(post: post) }
+                    let facts = post.facts(fa: store.fa)
+                    if !facts.isEmpty { Text(facts).font(.subheadline).foregroundStyle(.secondary) }
                     if !post.genres.isEmpty { Text(post.genres.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary) }
                     actions
                     ViewThatFits(in: .horizontal) {
@@ -75,7 +77,7 @@ struct DetailView: View {
                     }
                     if let hidden = store.hidden(post) {
                         HStack {
-                            Label(hidden.note(store) + store.tr(". It is not suggested.", "؛ پیشنهاد نمی‌شود."), systemImage: "nosign").font(.subheadline).foregroundStyle(.secondary)
+                            Label(hidden.note(store), systemImage: "nosign").font(.subheadline).foregroundStyle(.secondary)
                             Spacer()
                             Button(store.tr("Show Again", "نمایش دوباره")) { store.show(post) }.font(.subheadline).buttonStyle(.borderless).frame(minHeight: 44)
                         }
@@ -252,6 +254,7 @@ struct DetailView: View {
             catch { playbackError = error.localizedDescription }
         }
         if let result = catalogue, result.episodes.indices.contains(resumeIndex) { season = result.episodes[resumeIndex].season }
+        if let catalogue { store.noteFinished(post, catalogue) }
         if detail == nil { error = store.tr("Some title details are unavailable.", "برخی جزئیات در دسترس نیست.") }
         if autoPlay && !autoStarted {
             autoStarted = true
@@ -379,10 +382,11 @@ struct RateButton: View {
             .popover(isPresented: $open, arrowEdge: .bottom) {
                 VStack(spacing: 14) {
                     HStack(alignment: .top, spacing: 6) { ForEach(Opinion.allCases, id: \.self) { choice($0) } }
-                    if !(post.genreSlugs ?? []).isEmpty {
-                        Divider()
-                        Menu { GenreButtons(post: post) } label: {
-                            Label(store.tr("Hide a Genre", "پنهان کردن یک ژانر"), systemImage: "nosign").font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 30)
+                    Divider()
+                    HStack(spacing: 8) {
+                        Button { open = false; store.hideTitle(post, !store.titleHidden(post.id)) } label: { extra(HideTitle.words(post, store), HideTitle.icon(post, store)) }.buttonStyle(.plain)
+                        if !(post.genreSlugs ?? []).isEmpty {
+                            Menu { GenreButtons(post: post) } label: { extra(store.tr("Hide a Genre", "پنهان کردن ژانر"), "nosign") }.buttonStyle(.plain)
                         }
                     }
                 }
@@ -390,6 +394,9 @@ struct RateButton: View {
                 .presentationCompactAdaptation(.popover)
                 .environment(\.layoutDirection, store.fa ? .rightToLeft : .leftToRight)
             }
+    }
+    private func extra(_ words: String, _ icon: String) -> some View {
+        Label(words, systemImage: icon).font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.8).frame(maxWidth: .infinity, minHeight: 36).contentShape(Rectangle())
     }
     private func choice(_ value: Opinion) -> some View {
         let on = opinion == value
@@ -419,6 +426,17 @@ struct RateMenu: View {
             }
         }
     }
+}
+
+/// Hides one title for good, or brings it back. Apart from the rating: a disliked title is still shown.
+struct HideTitle: View {
+    @EnvironmentObject private var store: AppStore
+    let post: Post
+    var body: some View {
+        Button { store.hideTitle(post, !store.titleHidden(post.id)) } label: { Label(Self.words(post, store), systemImage: Self.icon(post, store)) }
+    }
+    static func words(_ post: Post, _ store: AppStore) -> String { store.titleHidden(post.id) ? store.tr("Show Again", "نمایش دوباره") : store.tr("Hide This Title", "پنهان کردن این عنوان") }
+    static func icon(_ post: Post, _ store: AppStore) -> String { store.titleHidden(post.id) ? "arrow.uturn.backward" : "eye.slash" }
 }
 
 /// Hides a whole genre, or brings it back.

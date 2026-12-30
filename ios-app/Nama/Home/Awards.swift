@@ -9,6 +9,8 @@ struct AwardQuery: Hashable {
     var winners = false
     var type = "", genre = "", score = 0.0, decade = 0
 
+    /// Genre, score and the finer types are only known to 30nama; the rest is in the lists.
+    var asksPosts: Bool { !genre.isEmpty || score > 0 || !["", "movie", "series"].contains(type) }
     func matches(_ post: Post) -> Bool {
         (type.isEmpty || (type == "movie" ? !post.isSeries : type == "series" ? post.isSeries : post.kind == type))
             && (genre.isEmpty || (post.genreSlugs ?? []).contains(genre)) && (Double(post.imdb) ?? 0) >= score
@@ -90,6 +92,19 @@ final class News {
                 && (query.decade == 0 || (query.decade...query.decade + 9).contains(year))
         }
     }
+    struct Row: Identifiable { let id: String; var item: Nominee; var people: [String] = [] }
+    /// Each title once, with who was honored for it and when: a series often stands for several people.
+    func rows(_ query: AwardQuery) -> [Row] {
+        var at: [String: Int] = [:], rows: [Row] = []
+        for item in titles(query) {
+            let key = Discover.plain(item.title) + (item.series ? "|s" : "|\(item.year > 0 ? item.year : item.honored)")
+            let index = at[key] ?? rows.count
+            if index == rows.count { at[key] = index; rows.append(Row(id: key, item: item)) }
+            if rows[index].item.imdb.isEmpty { rows[index].item.imdb = item.imdb }
+            if let person = item.person { rows[index].people.append("\(person) · \(item.honored)") }
+        }
+        return rows
+    }
     /// The years with enough nominees for a row; for one award, every year it has.
     func years(_ id: String = "") -> [Int] {
         var count: [Int: Int] = [:]
@@ -130,11 +145,13 @@ final class News {
         guard let items = try? await Self.read(award) else { return }
         saved.awards[award.id] = Block(date: Date(), items: items); merged = [:]; save()
     }
-    /// Reads the later winners of an award that was just opened, for the next time.
-    func opened(_ id: String) {
-        guard let award = Catalogue.shared.awards.first(where: { $0.id == id }), !award.main,
-              saved.awards[id].map({ Date().timeIntervalSince($0.date) > 7 * 86400 }) ?? true else { return }
-        Task { await update(award) }
+    /// Reads the later winners of an award that was just opened, at most once a week. Says whether the list changed.
+    func opened(_ id: String) async -> Bool {
+        guard let award = Catalogue.shared.awards.first(where: { $0.id == id }),
+              saved.awards[id].map({ Date().timeIntervalSince($0.date) > 7 * 86400 }) ?? true else { return false }
+        let before = entries(award).map { "\($0.title)|\($0.honored)|\($0.won)" }
+        await Task { await update(award) }.value
+        return entries(award).map { "\($0.title)|\($0.honored)|\($0.won)" } != before
     }
     private func save() { if let data = try? JSONEncoder().encode(saved) { try? data.write(to: url, options: .atomic) } }
 
@@ -244,10 +261,104 @@ enum AwardTables {
     }
 }
 
-/// Winners and nominees of one ceremony (its best films or series first, the other categories to choose from), one year, or an Advanced Search.
-struct AwardView: View {
+/// An award title as the list knows it, before 30nama's own takes its place, or when 30nama does not have it.
+private struct ListedCard: View {
     @EnvironmentObject private var store: AppStore
-    @State var query: AwardQuery
+    let row: News.Row
+    let missing: Bool, waiting: Bool
+    var body: some View {
+        let item = row.item, word = store.tr("Not on 30nama", "در ۳۰نما نیست")
+        VStack(alignment: .leading, spacing: 7) {
+            Artwork(url: item.imdb.isEmpty ? nil : URL(string: "https://images.metahub.space/poster/medium/\(item.imdb)/img"), title: item.title)
+                .aspectRatio(2/3, contentMode: .fit).saturation(missing ? 0 : 1).opacity(missing ? 0.3 : waiting ? 0.5 : 1)
+                .overlay {
+                    if missing {
+                        VStack(spacing: 6) {
+                            Image(systemName: "film.slash").font(.title3)
+                            Text(word).font(.caption2.bold()).multilineTextAlignment(.center)
+                        }.foregroundStyle(.white).padding(8)
+                    } else if waiting { ProgressView().tint(.white) }
+                }.clipShape(RoundedRectangle(cornerRadius: 10))
+            Text(item.year > 0 ? "\(item.title) \(String(item.year))" : item.title).font(.subheadline.weight(.medium))
+                .foregroundStyle(missing ? .secondary : .primary).lineLimit(2)
+            if !row.people.isEmpty { Text(row.people.joined(separator: "\n")).font(.caption).foregroundStyle(.secondary).lineLimit(4) }
+        }.contentShape(Rectangle())
+            .accessibilityElement(children: .ignore).accessibilityLabel(item.title).accessibilityValue(missing ? word : "")
+    }
+}
+
+/// The whole list at once, as its names and posters are known beforehand. Each title is looked up on 30nama when it comes into view.
+private struct AwardGrid: View {
+    @EnvironmentObject private var store: AppStore
+    let query: AwardQuery
+    @State private var rows: [News.Row] = []
+    @State private var found: [String: Discover.Known] = [:]
+    /// Tapped before 30nama had answered.
+    @State private var waiting: String?
+    /// Titles 30nama failed on; a tap asks again.
+    @State private var stopped = Set<String>()
+    @State private var tries: [String: Int] = [:]
+    @State private var opened: Post?
+    @State private var failed: String?
+    @State private var ready = false
+    private var shown: [News.Row] {
+        var seen = Set<String>()
+        return rows.filter { row in
+            guard let post = found[row.id]?.post else { return true }
+            return !store.titleHidden(post.id) && seen.insert(post.id).inserted
+        }
+    }
+    var body: some View {
+        VStack(spacing: 20) {
+            PosterGrid(items: shown) { row in
+                let known = found[row.id]
+                ZStack {
+                    if let post = known?.post { PosterCard(post: post, note: row.people.joined(separator: "\n").nilIfEmpty) }
+                    else if known != nil { ListedCard(row: row, missing: true, waiting: false) }
+                    else {
+                        Button { waiting = row.id; if stopped.remove(row.id) != nil { tries[row.id, default: 0] += 1 } } label: { ListedCard(row: row, missing: false, waiting: waiting == row.id) }
+                            .buttonStyle(.plain)
+                    }
+                }
+                // Stops when it is scrolled past, so what is on screen comes first.
+                .task(id: tries[row.id] ?? 0) { await look(row) }
+            }
+            if ready && rows.isEmpty { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
+        }
+        .navigationDestination(item: $opened) { DetailView(initial: $0) }
+        .alert(failed ?? "", isPresented: Binding(get: { failed != nil }, set: { if !$0 { failed = nil } })) { Button(store.tr("OK", "باشه")) {} }
+        .task {
+            show()
+            if await News.shared.opened(query.award) { withAnimation { show() } }
+        }
+    }
+    private func show() {
+        rows = News.shared.rows(query); ready = true
+        for row in rows where found[row.id] == nil { found[row.id] = Discover.shared.known(row.item, store) }
+    }
+    private func look(_ row: News.Row) async {
+        let known = found[row.id]
+        if let known, !known.old { return }
+        stopped.remove(row.id)
+        do {
+            let post = try await Discover.shared.look(row.item, again: known != nil, store)
+            // Its poster is fetched first, so that the cards do not blink.
+            if let url = post?.poster, waiting != row.id { _ = await ImageRepository.shared.image(url) }
+            found[row.id] = Discover.Known(post: post)
+            if waiting == row.id { waiting = nil; opened = post }
+        } catch {
+            if !Task.isCancelled { stopped.insert(row.id) }
+            guard waiting == row.id else { return }
+            waiting = nil
+            if !Task.isCancelled { failed = error.localizedDescription }
+        }
+    }
+}
+
+/// Award titles of a genre or with a score, which are known only after asking 30nama.
+private struct AwardPages: View {
+    @EnvironmentObject private var store: AppStore
+    let query: AwardQuery
     @State private var posts: [Post] = []
     /// Who was honored, by title.
     @State private var people: [String: [String]] = [:]
@@ -255,7 +366,38 @@ struct AwardView: View {
     @State private var more = true
     @State private var loading = false
     @State private var error: String?
-    @State private var shown: AwardQuery?
+    var body: some View {
+        VStack(spacing: 20) {
+            PosterGrid(items: posts.filter { !store.titleHidden($0.id) }) { PosterCard(post: $0, note: people[$0.id]?.joined(separator: "\n")) }
+            if let error { RetryView(message: error) { Task { await load() } } }
+            else if loading || more && page > 0 { MoreLoader(loading: loading) { await load() } }
+            else if posts.isEmpty && page > 0 { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
+        }
+        // Also runs on coming back from a title, when the list is already there.
+        .task { if page == 0 { await load() } }
+    }
+    private func load() async {
+        loading = true; error = nil
+        defer { loading = false }
+        let before = posts.count
+        do {
+            // Filters can empty a page, so go on until there is something to see.
+            for _ in 0..<8 where more && posts.count - before < 18 {
+                let result = try await Discover.shared.page(query, number: page, store)
+                try Task.checkCancellation()
+                var seen = Set(posts.map(\.id))
+                posts += result.posts.filter { seen.insert($0.id).inserted }
+                people.merge(result.people) { $0 + $1 }
+                page += 1; more = result.more
+            }
+        } catch is CancellationError {} catch { if !Task.isCancelled { self.error = error.localizedDescription } }
+    }
+}
+
+/// Winners and nominees of one ceremony (its best films or series first, the other categories to choose from), one year, or an Advanced Search.
+struct AwardView: View {
+    @EnvironmentObject private var store: AppStore
+    @State var query: AwardQuery
     private var award: Catalogue.Award? { Catalogue.shared.awards.first { $0.id == query.award } }
     private var ceremony: Catalogue.Ceremony? { Catalogue.shared.ceremonies.first { $0.id == award?.ceremony } }
     private var name: String {
@@ -294,12 +436,9 @@ struct AwardView: View {
                         Text(store.tr("Nominees", "نامزدها")).tag(false)
                     }.pickerStyle(.segmented).padding(.horizontal, 16)
                 }
-                PosterGrid(posts: posts, notes: people)
-                if loading { ProgressView().padding() }
-                else if let error { RetryView(message: error) { Task { await load() } } }
-                else if more && page > 0 {
-                    Button(store.tr("Load More", "نمایش بیشتر")) { Task { await load() } }.buttonStyle(.bordered)
-                } else if posts.isEmpty && page > 0 { EmptyViewMessage(text: store.tr("No titles", "عنوانی یافت نشد")) }
+                Group {
+                    if query.asksPosts { AwardPages(query: query) } else { AwardGrid(query: query) }
+                }.id(query)
             }.padding(.vertical)
         }
         .background(Theme.background)
@@ -315,28 +454,5 @@ struct AwardView: View {
                 } label: { Label(store.tr("Year", "سال"), systemImage: "calendar") }
             }
         }
-        .task(id: query) {
-            // Also runs on coming back from a title, when the list is already there.
-            if shown != query { posts = []; people = [:]; page = 0; more = true }
-            News.shared.opened(query.award)
-            if page == 0 { await load() }
-        }
-    }
-    private func load() async {
-        let wanted = query
-        shown = wanted; loading = true; error = nil
-        let before = posts.count
-        do {
-            // Filters can empty a page, so go on until there is something to see.
-            for _ in 0..<8 where more && posts.count - before < 18 {
-                let result = try await Discover.shared.page(wanted, number: page, store)
-                guard wanted == query, !Task.isCancelled else { return }
-                var seen = Set(posts.map(\.id))
-                posts += result.posts.filter { seen.insert($0.id).inserted }
-                people.merge(result.people) { $0 + $1 }
-                page += 1; more = result.more
-            }
-        } catch is CancellationError {} catch { if wanted == query { self.error = error.localizedDescription } }
-        if wanted == query { loading = false }
     }
 }

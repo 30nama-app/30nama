@@ -10,6 +10,7 @@ import plistlib
 import re
 import subprocess
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parent
 
@@ -22,6 +23,22 @@ def local_setting(name):
     if not match:
         raise SystemExit(f"{name} is missing. Copy Local.xcconfig.example to Local.xcconfig and fill it in.")
     return match[1]
+
+
+def apple_key():
+    """Sign with an App Store Connect key instead of the account in Xcode, when private/apple-key/ has one.
+
+    It holds the downloaded AuthKey_KEYID.p8 and issuer.txt. Git ignores that folder.
+    """
+    folder = ROOT.parent / "private" / "apple-key"
+    keys = list(folder.glob("AuthKey_*.p8"))
+    if not keys:
+        return []
+    issuer = folder / "issuer.txt"
+    if len(keys) != 1 or not issuer.exists():
+        raise SystemExit("private/apple-key needs exactly one AuthKey_*.p8 file and issuer.txt.")
+    return ["-authenticationKeyPath", str(keys[0]), "-authenticationKeyID", keys[0].stem.split("_", 1)[1],
+            "-authenticationKeyIssuerID", issuer.read_text().strip()]
 
 
 BUNDLE = local_setting("NAMA_BUNDLE_ID")
@@ -83,8 +100,13 @@ def device_info(device):
 
 
 def installed(device):
-    result = read_device_json(device, ["apps", "--bundle-id", BUNDLE, "--include-all-apps"])
-    apps = [app for app in result.get("apps", []) if app.get("bundleIdentifier") == BUNDLE]
+    # A device that was just woken can answer with an empty list for a moment.
+    for wait in (0, 2, 4):
+        time.sleep(wait)
+        result = read_device_json(device, ["apps", "--bundle-id", BUNDLE, "--include-all-apps"])
+        apps = [app for app in result.get("apps", []) if app.get("bundleIdentifier") == BUNDLE]
+        if apps:
+            break
     require(len(apps) <= 1, "Ambiguous installed application identity.")
     return apps[0] if apps else None
 
@@ -222,7 +244,7 @@ def main():
         require(not export_dir.exists(), "This release export already exists.")
         options = plistlib.loads((ROOT / "ExportOptions.plist").read_bytes())
         options["teamID"] = TEAM
-        signing = ["-allowProvisioningUpdates", "CODE_SIGN_STYLE=Automatic"]
+        signing = ["-allowProvisioningUpdates", *apple_key(), "CODE_SIGN_STYLE=Automatic"]
         if args.profile:
             options.update(signingStyle="manual", signingCertificate="Apple Distribution", provisioningProfiles={BUNDLE: args.profile})
             signing = ["CODE_SIGN_STYLE=Manual", "CODE_SIGN_IDENTITY=Apple Distribution", f"PROVISIONING_PROFILE_SPECIFIER={args.profile}"]
@@ -237,7 +259,7 @@ def main():
             timeout=900, log=build_dir / "archive.log")
         print("Exporting Release Testing IPA.", flush=True)
         run(["xcodebuild", "-exportArchive", "-archivePath", str(archive), "-exportOptionsPlist", str(options_path),
-             "-exportPath", str(staging_export), *(["-allowProvisioningUpdates"] if not args.profile else [])],
+             "-exportPath", str(staging_export), *(["-allowProvisioningUpdates", *apple_key()] if not args.profile else [])],
             timeout=900, log=build_dir / "export.log")
     else:
         staging_export = export_dir

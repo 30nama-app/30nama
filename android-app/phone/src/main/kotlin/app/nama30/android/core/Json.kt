@@ -36,7 +36,7 @@ class J(val element: JsonElement = JsonNull) {
         get(key).takeIf { !it.isNull && it.text.isNotEmpty() || it.fields.isNotEmpty() || it.array.isNotEmpty() }
     } ?: Null
 
-    val localized get() = Localized(get("english").text.ifEmpty { text }, get("local").text)
+    val localized get() = Localized(get("english").text.ifEmpty { text }.unescaped, get("local").text.unescaped)
     val entries: List<J> get() = first("posts", "items", "list").let { if (it.isNull) array else it.array }
     val posts: List<Post> get() = entries.mapNotNull { Post.from(if (it["post"].isNull) it else it["post"]) }
 
@@ -44,6 +44,31 @@ class J(val element: JsonElement = JsonNull) {
         val Null = J()
         fun parse(text: String): J? = try { J(AppJson.parseToJsonElement(text)) } catch (_: Exception) { null }
     }
+}
+
+private val webCode = Regex("&#(x[0-9a-fA-F]+|[0-9]+);")
+/** "England&#039;s" as "England's". */
+val String.unescaped: String
+    get() {
+        if ('&' !in this) return this
+        val text = webCode.replace(this) { match ->
+            val code = match.groupValues[1].let { if (it[0] == 'x') it.drop(1).toIntOrNull(16) else it.toIntOrNull() }
+            if (code != null && Character.isValidCodePoint(code)) String(Character.toChars(code)) else ""
+        }
+        return listOf("&nbsp;" to " ", "&quot;" to "\"", "&lt;" to "<", "&gt;" to ">", "&amp;" to "&").fold(text) { sum, (name, value) -> sum.replace(name, value) }
+    }
+
+/** For writing JSON from plain values. */
+fun obj(vararg pairs: Pair<String, Any?>) = JsonObject(pairs.associate { it.first to json(it.second) })
+fun json(value: Any?): JsonElement = when (value) {
+    null -> JsonNull
+    is JsonElement -> value
+    is J -> value.element
+    is Boolean -> JsonPrimitive(value)
+    is Number -> JsonPrimitive(value)
+    is Map<*, *> -> JsonObject(value.entries.associate { "${it.key}" to json(it.value) })
+    is Iterable<*> -> JsonArray(value.map(::json))
+    else -> JsonPrimitive("$value")
 }
 
 /** The address itself when it is a plain https link, otherwise nothing. */

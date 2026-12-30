@@ -120,6 +120,8 @@ struct SearchView: View {
     @State private var names: [TitleNames.Match] = []
     @State private var opened: Post?
     @State private var opening: String?
+    @State private var shown: String?
+    private var asked: String { "\(query)-\(store.language)-\(store.viewer)-\(refresh)" }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -142,17 +144,13 @@ struct SearchView: View {
                 } else {
                     if !names.isEmpty { nameList }
                     if !results.isEmpty { PosterGrid(posts: results) }
-                    if loading { ProgressView().frame(maxWidth: .infinity).padding() }
+                    if loading || error == nil && page < pages { MoreLoader(loading: loading) { if shown == asked { await search(query, nextPage: true) } } }
                     else if error == nil && results.isEmpty {
                         EmptyViewMessage(text: store.tr("No matching titles", "عنوانی یافت نشد"), icon: "magnifyingglass")
                         VStack(spacing: 10) { AskCard(text: query.trimmingCharacters(in: .whitespacesAndNewlines)); AdvancedSearchCard() }
                     }
-                    if page < pages && !loading {
-                        Button(store.tr("Load More", "نمایش بیشتر")) { Task { await search(query, nextPage: true) } }
-                            .buttonStyle(.bordered).frame(maxWidth: .infinity)
-                    }
                 }
-                if let error { RetryView(message: error) { refresh = UUID() } }
+                if let error { RetryView(message: error) { if results.isEmpty { refresh = UUID() } else { Task { await search(query, nextPage: true) } } } }
             }.padding(.vertical)
         }
         .onChange(of: links.query, initial: true) { _, text in if let text { query = text; links.query = nil } }
@@ -162,7 +160,10 @@ struct SearchView: View {
             let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
             if !term.isEmpty { store.rememberSearch(term) }
         }
-        .task(id: "\(query)-\(store.language)-\(store.viewer)-\(refresh)") {
+        .task(id: asked) {
+            // Also runs on coming back from a title, when the results are already there.
+            if shown == asked && !results.isEmpty { return }
+            shown = asked
             results = []; page = 1; pages = 1; error = nil; opening = nil
             showNames()
             if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
