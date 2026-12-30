@@ -19,7 +19,8 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 - **Search in Persian or English**, with results as you type.
 - **Pick up where you left off**, on a Home page that learns what you like. Started something by mistake? Hold its poster there (on a TV, hold OK) to remove it.
 - **A profile for everyone at home.** Each person gets their own suggestions, lists and history. The phone and the TV have the same profiles.
-- **Browse by** streaming service, film studio, theme or award, such as Oscar winners.
+- **Browse by** streaming service, film studio, theme or award, such as Oscar winners of the past decades. Winners that 30nama does not have are marked.
+- **IMDb, Rotten Tomatoes and Metacritic scores** on a title's page.
 - **The best picture your account offers**, every time. You can lower it while watching, or choose another starting quality in Settings.
 - **Persian and English subtitles**, and trailers.
 - **Hide what you don't want to see**, one title or a whole genre.
