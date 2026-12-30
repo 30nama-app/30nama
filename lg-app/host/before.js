@@ -77,17 +77,19 @@
   function nothing() {}
   function isFile(url) { return /\.(mkv|mp4|m4v)([?#]|$)/i.test(url); }
   function tracks() { return (v && v.audioTracks) || []; }
-  // LG's player starts a stream low and climbs. Given only the best version of it, it has nothing lower to start with.
+  // LG's player starts a stream low and climbs. Given only one version of it, it has nothing lower to start with.
+  // Which one follows the viewer's choice in Settings; with Auto the player gets them all.
   function best(url) {
     return Promise.race([window.fetch(url).then(function (r) { if (!r.ok) throw new Error('Playlist'); return r.text(); }), new Promise(function (ok, no) { setTimeout(no, 6000); })]).then(function (text) {
-      var top = null, m, re = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+(?:#[^\r\n]*[\r\n]+)*([^#\r\n][^\r\n]*)/gm;
+      var list = [], top, m, re = /^#EXT-X-STREAM-INF:([^\r\n]+)[\r\n]+(?:#[^\r\n]*[\r\n]+)*([^#\r\n][^\r\n]*)/gm;
       while ((m = re.exec(text))) {
         var h = /(?:^|,)RESOLUTION=\d+x(\d+)/i.exec(m[1]), b = /(?:^|,)BANDWIDTH=(\d+)/i.exec(m[1]);
-        var x = { h: h ? +h[1] : 0, rate: b ? +b[1] : 0, sound: /(?:^|,)AUDIO=/i.test(m[1]), url: new URL(m[2].trim(), url).href };
-        if (!top || x.h > top.h || (x.h === top.h && x.rate > top.rate)) top = x;
+        var x = { height: h ? +h[1] : 0, bandwidth: b ? +b[1] : 0, sound: /(?:^|,)AUDIO=/i.test(m[1]), url: new URL(m[2].trim(), url).href };
+        list.push(x);
       }
+      top = list[N.player.pickLevel(list)];
       if (!top) return { url: url };
-      return top.sound ? { url: url, rate: top.rate } : { url: top.url }; // with separate sound, the full list is needed
+      return top.sound ? { url: url, rate: top.bandwidth, height: top.height } : { url: top.url }; // with separate sound, the full list is needed
     }).catch(function () { return { url: url }; });
   }
   function clear() { while (v.firstChild) v.removeChild(v.firstChild); v.removeAttribute('src'); }
@@ -95,7 +97,7 @@
     clear();
     if (!stream) { v.src = src.url; v.load(); return; }
     var s = document.createElement('source'), type = 'application/vnd.apple.mpegurl';
-    if (src.rate) type += ';mediaOption=' + encodeURIComponent(JSON.stringify({ option: { adaptiveStreaming: { maxWidth: 3840, maxHeight: 2160, bps: { start: src.rate } } } }));
+    if (src.rate) type += ';mediaOption=' + encodeURIComponent(JSON.stringify({ option: { adaptiveStreaming: { maxWidth: 3840, maxHeight: src.height || 2160, bps: { start: src.rate } } } }));
     s.src = src.url; s.type = type;
     s.onerror = function () { if (v.onerror) v.onerror(); };
     v.appendChild(s); v.load();

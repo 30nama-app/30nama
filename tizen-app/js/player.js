@@ -19,7 +19,7 @@
   function avBackend() {
     var av = webapis.avplay, state = { dur: 0, cur: 0 }, active = true, run = 0;
     // a direct file read through the helper: near = {id, src, size, pos, ahead, cap}; held = waiting until enough is ready
-    var near = null, nearT = null, prepT = null, ready = false, held = false, until = 0, calm = 0;
+    var near = null, nearT = null, prepT = null, blame = false, plain = false, ready = false, held = false, until = 0, calm = 0;
     function leave() { clearInterval(nearT); clearTimeout(prepT); if (near) N.ahead.close(near.id); near = null; held = ready = false; }
     function release() { held = false; calm = Date.now() + 8000; P.spin(false); if (!P.paused) { try { av.play(); } catch (e) {} } }
     function watch() {
@@ -55,12 +55,19 @@
       },
       // src is the address the player opens: the helper's for a direct file, else the same as url
       begin: function (url, src, startSec, cb) {
-        var self = this, mine = ++run;
+        var self = this, mine = ++run, real = false;
+        try { real = !!av.getVersion; } catch (e) {} // the LG and Android TV stand-ins have no 4K mode
         function live() { return active && mine === run; }
         function fail(err) {
           if (!live()) return;
+          // The TV refuses older formats (XviD in an MKV) in 4K mode and calls it a failed connection. The same file once more without that mode.
+          if (!ready && !plain && real && isDirectUrl(url) && /PLAYER_ERROR/.test(String(err))) {
+            run++; plain = true; clearTimeout(prepT); P.spin(true);
+            setTimeout(function () { if (active) self.begin(url, src, startSec, cb); }, 0); return;
+          }
           if (!near) { P.onError(String(err)); return; }
-          run++; N.ahead.miss(); leave(); P.spin(true);
+          if (!ready) plain = false; // neither way worked through the helper: both once more without it
+          run++; blame = !ready; leave(); P.spin(true); // the helper is to blame only when the same file opens without it
           setTimeout(function () { if (active) self.begin(url, url, Math.max(state.cur, startSec || 0), cb); }, 0);
         }
         ready = false;
@@ -73,12 +80,12 @@
         try { av.setDisplayMethod('PLAYER_DISPLAY_MODE_LETTER_BOX'); } catch (e) {}
         // Pin the HLS rendition to the highest manifest bitrate when available.
         if (!isDirectUrl(url)) {
-          var q = manifestInfo[url], rate = q && q.bandwidth;
-          try { av.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=HIGHEST|SKIPBITRATE=HIGHEST' + (rate ? '|BITRATES=' + rate : '')); } catch (e) {}
+          var level = P.streamLevel(url), rate = level && level.bandwidth;
+          if (level) try { av.setStreamingProperty('ADAPTIVE_INFO', 'STARTBITRATE=HIGHEST|SKIPBITRATE=HIGHEST' + (rate ? '|BITRATES=' + rate : '')); } catch (e) {}
         }
         // Direct download files (mkv/mp4, often 4K HDR remuxes): allow UHD decode and buffer deeper for high bitrates
         if (isDirectUrl(url)) {
-          try { av.setStreamingProperty('SET_MODE_4K', 'TRUE'); } catch (e) {}
+          if (!plain) try { av.setStreamingProperty('SET_MODE_4K', 'TRUE'); } catch (e) {}
           // The helper keeps plenty, so ask for the least (4). 15 seconds of a large film may not fit in the player's own 32 MB, and then it reports loading again and again.
           try { av.setBufferingParam('PLAYER_BUFFER_FOR_PLAY', 'PLAYER_BUFFER_SIZE_IN_SECOND', near ? 4 : 10); } catch (e) {}
           try { av.setBufferingParam('PLAYER_BUFFER_FOR_RESUME', 'PLAYER_BUFFER_SIZE_IN_SECOND', near ? 4 : 15); } catch (e) {}
@@ -94,7 +101,7 @@
         });
         av.prepareAsync(function () {
           if (!live()) return;
-          clearTimeout(prepT);
+          clearTimeout(prepT); if (blame) { blame = false; N.ahead.miss(); }
           if (isDirectUrl(url)) { // TVs can't decode DTS / TrueHD: no playable audio track = skip this file
             var chk = null;
             try {
@@ -109,7 +116,8 @@
           }
           try { state.dur = av.getDuration() / 1000; } catch (e) {}
           av.play();
-          if (startSec > 5) { try { av.seekTo(Math.floor(startSec * 1000)); } catch (e) {} }
+          // the place may come from a longer version of the film: past the end of this one it starts at the beginning
+          if (startSec > 5 && !(state.dur > 0 && startSec > state.dur - 5)) { try { av.seekTo(Math.floor(startSec * 1000)); } catch (e) {} }
           ready = true; calm = Date.now() + 8000; P.spin(false);
           if (cb) cb();
         }, fail);
@@ -120,7 +128,8 @@
       time: function () { return state.cur; },
       stalled: function () { hold(true); },
       ready: function () { return near && ready ? near.ahead : 0; },
-      buffered: function () { return near && ready && near.size ? (near.pos + near.ahead) / near.size * state.dur : 0; },
+      // counted from the bytes: the place in the file does not tell the time, because some scenes are larger
+      buffered: function () { return near && ready && near.size ? Math.min(state.dur, state.cur + near.ahead / near.size * state.dur) : 0; },
       duration: function () { return state.dur; },
       audioTracks: function () {
         var out = [];
@@ -169,7 +178,7 @@
           hls.on(Hls.Events.ERROR, function (ev, d) { if (active && d && d.fatal) P.onError('hls ' + d.details); });
           hls.on(Hls.Events.MANIFEST_PARSED, function () {
             if (!active) return;
-            var levels = hls.levels || [], best = highestLevel(levels);
+            var levels = hls.levels || [], best = P.pickLevel(levels);
             if (best >= 0) { hls.startLevel = best; hls.loadLevel = best; }
             if (hls.startLoad) hls.startLoad(startSec > 5 ? startSec : -1);
             setTimeout(go, 0);
@@ -238,7 +247,7 @@
         if (b) levels.push({ bandwidth: Number(b[1]), height: h ? Number(h[1]) : 0 });
       }
       levels.sort(compareLevels);
-      manifestInfo[url] = levels[0] || { height: 0, bandwidth: 0 };
+      manifestInfo[url] = { height: levels[0] ? levels[0].height : 0, bandwidth: levels[0] ? levels[0].bandwidth : 0, levels: levels };
     }).catch(function () {}).then(function () { clearTimeout(timer); });
   }
   function hlsEntries(m) {
@@ -272,7 +281,38 @@
     sources.sort(function (a, b) { return (b.height - a.height) || (Number(b.direct) - Number(a.direct)) || (b.bitrate - a.bitrate) || (Number(a.adaptive || false) - Number(b.adaptive || false)); });
     return sources;
   }
-  P.pickUrl = function (m, noDirect) { var best = rankedSources(m, noDirect)[0]; return best && best.url; };
+  /* ---------- the quality a title starts with (Settings): 'max', 'auto' (a stream that follows the connection), or at most 1080, 720 or 480 lines ---------- */
+  P.startQualities = function () { return [{ v: 'max', label: N.t('maxQ') }, { v: 'auto', label: N.t('qAuto') }].concat([1080, 720, 480].map(function (h) { return { v: h, label: N.t('upTo').replace('%', h + 'p') }; })); };
+  P.startQuality = function () { return N.store.get('startQuality', 'max'); };
+  // Which version of a stream to play: its place in the list, or -1 to leave it to the player. A quality chosen by hand is not limited.
+  P.pickLevel = function (levels) {
+    var want = P.auto ? P.startQuality() : 'max', best = highestLevel(levels), low = best;
+    if (want === 'auto') return levels.length > 1 ? -1 : best;
+    if (want === 'max' || best < 0) return best;
+    best = -1;
+    levels.forEach(function (l, i) {
+      if (compareLevels(l, levels[low]) > 0) low = i;
+      if (l.height && l.height <= want && (best < 0 || compareLevels(l, levels[best]) < 0)) best = i;
+    });
+    return best < 0 ? low : best;
+  };
+  // The same for a stream whose list was read: that version, or null when the player may choose for itself.
+  P.streamLevel = function (url) {
+    var levels = (manifestInfo[url] || {}).levels || [], at = P.pickLevel(levels);
+    return at >= 0 ? levels[at] : levels.length ? null : { height: 0, bandwidth: 0 };
+  };
+  // Best first, then ordered by that setting: what fits it, what does not say, and the least above it. Nothing is left out, in case the rest fails.
+  function wished(list) {
+    var want = P.startQuality(); if (want === 'max') return list;
+    return list.map(function (x, i) {
+      var levels = (manifestInfo[x.url] || {}).levels || [], h = x.height, group;
+      if (want === 'auto') return { x: x, i: i, g: !x.direct && (x.adaptive || levels.length > 1) ? 0 : 1, h: 0 };
+      levels.forEach(function (l) { if (l.height && l.height <= want && (h > want || l.height > h)) h = l.height; });
+      group = !h ? 1 : h <= want ? 0 : 2;
+      return { x: x, i: i, g: group, h: group === 2 ? h : -h };
+    }).sort(function (a, b) { return a.g - b.g || a.h - b.h || (want === 'auto' ? 0 : Number(b.x.direct) - Number(a.x.direct)) || a.i - b.i; }).map(function (o) { return o.x; });
+  }
+  P.pickUrl = function (m, noDirect) { var best = wished(rankedSources(m, noDirect))[0]; return best && best.url; };
   P.qualities = function (item) {
     var m = item && item.file && item.file.m3u8, sources = rankedSources(m), out = [], seen = {};
     sources.forEach(function (source, i) {
@@ -343,6 +383,19 @@
     var ks = Object.keys(m); while (ks.length > 300) delete m[ks.shift()];
     N.store.set('subOff', m); P.subOffV = v; renderSub(P.be ? P.be.time() : 0);
   };
+  // For a phone: everything the subtitle menu and Settings can change, read and set by name. Only offered values are taken.
+  P.subSizes = function () { return [{ v: 38, label: N.t('small') }, { v: 46, label: N.t('medium') }, { v: 54, label: N.t('large') }]; };
+  P.subLook = function () { return { off: P.subOffV || 0, size: N.store.get('subSize', 46), color: N.store.get('subColor', '#ffffff'), dim: P.subDimGet() }; };
+  P.setSubLook = function (name, v) {
+    function offered(list) { return list.some(function (o) { return o.v === v; }); }
+    if (name === 'off' && typeof v === 'number' && Math.abs(v) <= 600) { P.setSubOff(v); return; }
+    if (name === 'size' && offered(P.subSizes())) N.store.set('subSize', v);
+    else if (name === 'color' && offered(P.subColors())) N.store.set('subColor', v);
+    else if (name === 'dim' && offered(P.subDims())) N.store.set('subDim', v);
+    else return;
+    dressSub();
+  };
+  function dressSub() { $('subtitle').style.fontSize = N.store.get('subSize', 46) + 'px'; $('subtitle').style.color = P.subColor(); }
   function renderSub(t) {
     var cs = P.cues, txt = ''; t -= P.subOffV || 0;
     if (cs.length) {
@@ -357,6 +410,7 @@
     if (s) ['en', 'fa'].forEach(function (l) { if (subUrl(s[l])) out.push(l); });
     return out;
   }
+  P.subs = availableSubs;
 
   /* ---------- lifecycle ---------- */
   var SCRUB_W = 1728, glyphT = null, unState = null, epsOpen = false;
@@ -389,7 +443,7 @@
     if (N.rail && N.rail.open) N.rail.close(false);
     P.post = post; P.items = items; P.resume = resume || null; P.open = true;
     $('player').classList.remove('hidden');
-    $('subtitle').style.fontSize = N.store.get('subSize', 46) + 'px'; $('subtitle').style.color = P.subColor();
+    dressSub();
     document.body.classList.add('playing');
     N.nav.pushHandler(P.onKey);
     P.playIndex(index, url ? { url: url } : undefined);
@@ -409,7 +463,8 @@
     clearTimeout(P.reportT);
     clearTimeout(P.loadT); clearInterval(P.hbTimer);
     if (P.be) P.be.stop(); P.be = null;
-    if (!o.keepFail) P.failed = {};
+    if (!o.keepFail) { P.failed = {}; P.tries = 0; P.fromZero = P.opened = false; }
+    P.openedAt = 0; P.broken = '';
     if (!o.keepSub) P.speed = 1; // speed resets per playback (new title / episode); quality switches and fallbacks keep it
     P.index = i; P.paused = false; P.cues = []; P.subLang = o.keepSub ? P.subLang : N.store.get('sub', 'off');
     $('subtitle').textContent = ''; P.hideSkip(); P.hideUpNext(true); P.closeEps(true);
@@ -422,6 +477,7 @@
       });
       return;
     }
+    if (!o.url) o.auto = true; P.auto = !!o.auto; // chosen by the app, not by the viewer
     var m3u8 = o.url || P.pickUrl(media);
     if (m3u8 && !isDirectUrl(m3u8) && !manifestInfo[m3u8] && !o.sourceInspected) {
       var sourceToken = P.vTok = {}; P.loading = true; P.spin(true);
@@ -451,6 +507,7 @@
     if (P.resume && (P.resume.idx === i || (info.file_id !== undefined && String(P.resume.file_id) === String(info.file_id)))) start = Number(P.resume.time) || 0;
     P.resume = null;
     if (o.start !== undefined) start = o.start;
+    if (!P.tries && !P.fromZero) P.first = m3u8;
     P.curUrl = m3u8; P.curDirect = isDirectUrl(m3u8); P.loadStart = start; P.subOffV = P.subOff();
     P.be = preferAV() && !o.forceWeb ? avBackend() : videoBackend();
     P.spin(true); P.glyph(false);
@@ -460,7 +517,7 @@
     P.loading = true;
     try { P.be.load(m3u8, start, function () {
       if (P.be !== be0 || !P.open) return;
-      P.loading = false; clearTimeout(P.loadT);
+      P.loading = false; P.openedAt = Date.now(); P.opened = true; clearTimeout(P.loadT);
       var subs = availableSubs(item);
       var want = P.subLang; if (want !== 'off' && subs.indexOf(want) < 0) want = 'off';
       P.setSub(want); P.applySpeed(P.speed, true); P.showOsd();
@@ -503,31 +560,55 @@
     if (P.mode() === 'auto' && P.be.name === 'avplay' && !P.curDirect) {
       var pos = Math.max(P.be.time() || 0, P.loadStart || 0);
       N.toast(N.t('switchingPlayer'), 4000);
-      P.playIndex(P.index, { url: P.curUrl, start: pos, keepSub: true, forceWeb: true }); return;
+      P.playIndex(P.index, { url: P.curUrl, auto: P.auto, start: pos, keepSub: true, keepFail: true, forceWeb: true }); return;
     }
-    // A direct file may fail because it uses an incompatible audio codec. For generic failures, keep the same resolution.
-    if (P.curDirect) {
-      var item = P.items[P.index], t = Math.max(P.be.time() || 0, P.loadStart || 0), cm = item && item.file && item.file.m3u8;
-      var current = rankedSources(cm).filter(function (x) { return x.url === P.curUrl; })[0];
-      P.failed[trim(P.curUrl)] = 1;
-      var next = rankedSources(cm).filter(function (x) { return m === 'no playable audio' || (current && current.height && x.height >= current.height); })[0];
-      if (next) {
-        N.toast(N.t('dlFallback'), 4000);
-        P.playIndex(P.index, { url: next.url, start: t, keepSub: true, keepFail: true }); return;
-      }
+    // Another file, best first: the same resolution or higher, and a lower one only when the title never got going. The viewer is told which one plays.
+    var item = P.items[P.index], t = Math.max(P.be.time() || 0, P.loadStart || 0), cm = item && item.file && item.file.m3u8;
+    var current = rankedSources(cm).filter(function (x) { return x.url === P.curUrl; })[0], going = P.openedAt && Date.now() - P.openedAt > 20000;
+    P.failed[trim(P.curUrl)] = 1;
+    var left = P.auto ? wished(rankedSources(cm)) : rankedSources(cm), same = left.filter(function (x) { return m === 'no playable audio' || (current && current.height && x.height >= current.height); })[0], next = same || (going ? null : left[0]);
+    if (next && P.tries++ < 5) {
+      N.toast(same ? N.t('dlFallback') : N.t('lowerFallback').replace('%', next.label), same ? 4000 : 7000);
+      P.playIndex(P.index, { url: next.url, auto: P.auto, start: t, keepSub: true, keepFail: true }); return;
     }
-    P.loading = false; clearTimeout(P.loadT); N.toast(N.t('playErr'), 6000); P.spin(false); P.showOsd(); };
+    // Nothing plays from the place it was left. Perhaps only the jump there fails.
+    if (P.opened && !going && t > 5 && !P.fromZero) {
+      P.fromZero = true; P.lostAt = t; P.failed = {}; P.tries = 0; N.toast(N.t('fromStart'), 7000);
+      P.playIndex(P.index, { start: 0, keepSub: true, keepFail: true }); return;
+    }
+    P.lostAt = P.fromZero && !going ? P.lostAt : t; // where "try again" goes on
+    P.loading = false; clearTimeout(P.loadT); P.broken = why(m); P.paused = true; P.spin(false); N.toast(P.broken, 12000);
+    inside(P.first || P.curUrl);
+    $('osd-sub').textContent = P.broken; $('osd-hint').textContent = N.t('hintAgain'); P.showOsd(); // stays, like during a pause
+  };
+  // what the best file holds, for the viewer and for a report
+  function inside(url) {
+    var said = P.broken; if (!isDirectUrl(url)) return;
+    N.direct.inside(url).then(function (x) {
+      if (!x || !P.open || P.broken !== said) return;
+      // the file itself could be read, so it is not the connection, whatever the player says
+      if (!/^HTTP/.test(x)) said = said.replace(N.t('playErrNet'), N.t('playErrKind'));
+      P.broken = said + ' \u00b7 ' + x; $('osd-sub').textContent = P.broken; N.toast(P.broken, 12000);
+    });
+  }
+  // in plain words, with the player's own code for a report; never an address
+  function why(m) {
+    m = String(m || ''); m = (/PLAYER_ERROR_[A-Z_]+/.exec(m) || [m])[0]; var code = /^[A-Za-z_ ]{3,60}$/.test(m) ? ' (' + m + ')' : '';
+    return N.t(/timeout|CONNECTION|NETWORK|frag|manifestLoad/i.test(m) ? 'playErrNet' : /SUPPORT|FORMAT|audio|DECOD/i.test(m) ? 'playErrKind' : 'playErr') + code;
+  }
   P.onEnded = function () { if (N.store.get('autoplay', true) && P.index + 1 < P.items.length) P.playIndex(P.index + 1); else P.close(); };
 
   /* ---------- progress reporting (observer) ---------- */
-  var wpChain = Promise.resolve(), wpBusy = 0;
+  var wpChain = Promise.resolve(), wpBusy = 0, sent = null;
+  // when 30nama has the last position; never rejects and never takes long
+  P.settled = function () { return Promise.race([wpChain.then(function () { return sent; }), new Promise(function (r) { setTimeout(r, 6000); })]); };
   function sameEpisode(p) {
     var item = P.items[P.index], info = item && item.info;
     return !!(info && info.file_id !== undefined && String(info.file_id) === String(p.file_id));
   }
   function sendReport(p, final, tryNo, accountToken) {
     if (!N.session || N.session.token !== accountToken) return;
-    N.api.call('observer', p).then(function (j) {
+    sent = N.api.call('observer', p).then(function (j) {
       if (!j || !j.success) throw new Error((j && j.msg) || 'observer failed');
     }).catch(function (e) {
       // A heartbeat will soon replace a failed non-final report. Retrying an episode
@@ -641,6 +722,7 @@
     else g.classList.add('pulse');
   };
   P.togglePause = function () {
+    if (P.broken) { P.playIndex(P.index, { start: P.lostAt, keepSub: true }); return; } // everything once more
     if (!P.be) return;
     P.paused = !P.paused;
     if (P.paused) P.be.pause(); else P.be.play();
@@ -761,17 +843,17 @@
       r.onclick = function () { P.setSubOff(0); paint(); };
       w.appendChild(r);
       // color / brightness: left/right step, applied live; brightness stops at the ends, color wraps
-      var recolor = function () { $('subtitle').style.color = P.subColor(); };
-      stepRow(N.t('subColor'), P.subColors(), function () { return N.store.get('subColor', '#ffffff'); }, function (v) { N.store.set('subColor', v); recolor(); }, true);
-      stepRow(N.t('subBright'), P.subDims(), P.subDimGet, function (v) { N.store.set('subDim', v); recolor(); }, false);
+      stepRow(N.t('subColor'), P.subColors(), function () { return N.store.get('subColor', '#ffffff'); }, function (v) { N.store.set('subColor', v); dressSub(); }, true);
+      stepRow(N.t('subBright'), P.subDims(), P.subDimGet, function (v) { N.store.set('subDim', v); dressSub(); }, false);
     });
     if (hasAV()) tab('engine', 'settings', N.t('playerEngine'), opts(P.engineOptions().map(function (o) {
       return { id: o.v, label: o.label, sel: P.mode() === o.v };
     }), function (o) {
       var start = P.be.time(), url = P.curUrl; N.store.set('playerEngine', o.id);
       if (o.id === 'web' && P.curDirect) url = P.pickUrl(item.file.m3u8, true) || url;
-      P.playIndex(P.index, { url: url, start: start, keepSub: true });
+      P.playIndex(P.index, { url: url, auto: P.auto, start: start, keepSub: true });
     }));
+    if (N.phone.can()) tab('phone', 'phone', N.t('phoneKey'), opts([{ label: N.t('phoneCode') }], function () { setTimeout(N.phone.show, 0); }), function () { P.closeMenu(); N.phone.show(); });
     function show(t) {
       if (cur === t) return; cur = t; P.menuTab = t.key;
       tabs.forEach(function (x) { x.el.classList.toggle('cur', x === t); });

@@ -72,6 +72,7 @@ struct LibraryView: View {
                 }.accessibilityLabel(store.tr("Downloads", "دانلودها"))
             }
         }.task(id: group + store.viewer) { await load() }
+        .onChange(of: store.data.dismissed) { _, gone in records.removeAll { gone.contains($0.id) } }
     }
     private func load() async {
         guard group == "continue" else { return }

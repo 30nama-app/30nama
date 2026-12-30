@@ -22,13 +22,18 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
     struct Status {
         var position = 0, ready = 0, size = 0, bad = false
-        /// The second up to which the film is ready.
-        func end(_ duration: Double) -> Double { Double(position + ready) / Double(max(1, size)) * duration }
+        /// Bytes a second, measured while downloading; 0 until known.
+        var speed = 0.0
+        /// How many bytes this film can have ready at most.
+        var limit = 0
     }
 
     private static let part = 4 << 20, slice = 256 << 10
     /// Seconds of the film. After a jump only one minute is fetched until the viewer has stayed there for a while.
     private static let full = 300.0, short = 60.0, settle = 20.0
+    /// The server limits each connection, so a very large film needs more of them. Others stay at the first three.
+    private static let usual = 3, top = 8
+    private static let memory = 1536 << 20
 
     /// Times that a player could not use a file through here; after two, files are opened directly until the app restarts.
     @MainActor static var misses = 0
@@ -38,7 +43,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let queue: DispatchQueue
     private let listener: NWListener
     private let path: String
-    private let size: Int
+    let size: Int
     private var session: URLSession!
     // Everything below is used on `queue` only.
     private var address: URL
@@ -46,9 +51,11 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var loads: [Int: Int] = [:] // task identifier: part
     private var readers: [Reader] = []
     private weak var main: Reader?
-    private var position = 0, lines = 3, fails = 0, rest = Date.distantPast
+    private var position = 0, lines = ReadAhead.usual, fails = 0, rest = Date.distantPast
+    private var more = Date().addingTimeInterval(2), pause = 5.0 // when to try one more connection, and how long to leave it after a refusal
+    private var got = 0, since = Date(), speed = 0.0
     private var time = 0.0, duration = 0.0, jumped = Date()
-    private var most = 1 << 30, bad = false, lost = false, gone = false, hidden = false, moved = Date.distantPast
+    private var most = ReadAhead.memory, warned = Date.distantPast, bad = false, lost = false, gone = false, hidden = false, moved = Date.distantPast
     /// In the background with the film standing still. Picture in Picture plays on there, so it must go on downloading.
     private var asleep: Bool { hidden && Date().timeIntervalSince(moved) > 3 }
     private var watchers: [NSObjectProtocol] = []
@@ -59,9 +66,17 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         request.setValue("bytes=0-1", forHTTPHeaderField: "Range")
         let probe = URLSession(configuration: .ephemeral)
         defer { probe.invalidateAndCancel() }
-        guard let (stream, response) = try? await probe.bytes(for: request) else { return nil }
-        stream.task.cancel()
-        guard let answer = response as? HTTPURLResponse, answer.statusCode == 206,
+        // The server is sometimes busy for a moment, and without the helper the whole film would load slowly.
+        var found: HTTPURLResponse?
+        for attempt in 0..<3 where found == nil {
+            if attempt > 0 { try? await Task.sleep(for: .milliseconds(500)) }
+            guard !Task.isCancelled else { return nil }
+            guard let (stream, response) = try? await probe.bytes(for: request) else { continue }
+            stream.task.cancel()
+            guard let answer = response as? HTTPURLResponse else { return nil }
+            if answer.statusCode == 206 { found = answer } else if answer.statusCode < 400 { return nil }
+        }
+        guard let answer = found,
               let total = answer.value(forHTTPHeaderField: "Content-Range")?.split(separator: "/").last.flatMap({ Int($0) }), total > 0 else { return nil }
         let queue = DispatchQueue(label: "read-ahead", qos: .userInitiated)
         let parameters = NWParameters.tcp
@@ -109,7 +124,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         configuration.urlCache = nil
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 12
-        configuration.httpMaximumConnectionsPerHost = 4
+        configuration.httpMaximumConnectionsPerHost = Self.top + 2
         let delegates = OperationQueue()
         delegates.underlyingQueue = queue
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: delegates)
@@ -130,7 +145,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             ahead.queue.asyncAfter(deadline: .now() + 3.1) { [weak ahead] in ahead?.pump() }
         }
         watch(UIApplication.willEnterForegroundNotification) { $0.hidden = false }
-        watch(UIApplication.didReceiveMemoryWarningNotification) { $0.most = max(64 << 20, min($0.most, $0.kept) / 2) }
+        watch(UIApplication.didReceiveMemoryWarningNotification) { $0.most = max(64 << 20, min($0.most, $0.kept) / 2); $0.warned = Date() }
         #endif
         // iOS can take the server away while the app sleeps. The player then fails and the film is opened again where it was.
         listener.stateUpdateHandler = { [weak self] state in
@@ -141,10 +156,12 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         queue.async { self.pump() }
     }
 
-    func update(time: Double, duration: Double) {
+    /// `waiting`: the picture stands still only until enough is ready.
+    func update(time: Double, duration: Double, waiting: Bool) {
         queue.async {
-            if time != self.time { self.moved = Date() }
+            if waiting || time != self.time { self.moved = Date() }
             self.time = time; self.duration = duration
+            self.measure()
             self.pump()
         }
     }
@@ -156,8 +173,16 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 if !part.full { break }
                 index += 1
             }
-            return Status(position: position, ready: end - position, size: size, bad: bad)
+            return Status(position: position, ready: end - position, size: size, bad: bad, speed: speed, limit: limit(room))
         }
+    }
+    private func measure() {
+        let passed = Date().timeIntervalSince(since)
+        if loads.isEmpty { got = 0; since = Date(); return }
+        guard passed >= 1 else { return }
+        let now = Double(got) / passed
+        speed = speed == 0 ? now : speed * 0.7 + now * 0.3
+        got = 0; since = Date()
     }
     func stop() {
         watchers.forEach(NotificationCenter.default.removeObserver)
@@ -174,9 +199,10 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     // MARK: Downloading
 
     private var kept: Int { parts.values.reduce(0) { $0 + $1.size } }
-    /// A third of what the app may still use, up to 1 GB, less when iOS asks for memory.
+    /// A third of what the app may still use, up to 1.5 GB, for a while less when iOS asks for memory.
     private var room: Int {
         if asleep { return 64 << 20 }
+        if most < Self.memory, Date().timeIntervalSince(warned) > 30 { most = min(Self.memory, most * 2); warned = Date() }
         #if os(iOS) && !targetEnvironment(simulator)
         let free = Int(os_proc_available_memory())
         #else
@@ -189,8 +215,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let top = Double(room) * 7 / 8
         guard duration > 0 else { return Int(min(top, 64 * 1_048_576)) } // the length is not known yet
         let rate = Double(size) / duration, seconds = Date().timeIntervalSince(jumped) < Self.settle ? Self.short : Self.full
-        // VLC itself already holds what lies between the picture and that place.
-        return Int(min(top, max(Double(4 * Self.part), Self.short * rate, min(seconds * rate, (time + seconds) * rate - Double(position)))))
+        return Int(min(top, max(Double(4 * Self.part), seconds * rate)))
     }
     /// Decides what to keep and what to download next, starting at the place the player reads.
     private func pump() {
@@ -207,10 +232,19 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             for index in unused.sorted(by: { parts[$0]!.used < parts[$1]!.used }).prefix(over) { parts[index] = nil }
         }
         guard !asleep, Date() >= rest else { return }
+        if lines < Self.top, Date() >= more, lines < Self.usual || duration > 0 && filled(first, last) < Self.short * Double(size) / duration {
+            lines += 1; more = Date().addingTimeInterval(1)
+        }
         for index in others + Array(first...last) where loads.count < lines && index < count {
             let part = parts[index]
             if part?.task == nil && part?.full != true { load(index) }
         }
+    }
+    /// Bytes that are ready in one piece after the place the player reads.
+    private func filled(_ first: Int, _ last: Int) -> Double {
+        var bytes = 0
+        for index in first...last { bytes += parts[index]?.data.count ?? 0; if parts[index]?.full != true { break } }
+        return Double(bytes)
     }
     private func cancel(_ index: Int) {
         guard let part = parts[index], let task = part.task else { return }
@@ -233,6 +267,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
         guard !gone, let index = loads[dataTask.taskIdentifier], let part = parts[index] else { return }
         part.data.append(data.prefix(part.size - part.data.count))
+        got += data.count
         readers.forEach(flow)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -240,12 +275,21 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         parts[index]?.task = nil
         if parts[index]?.full == true { fails = 0 }
         else {
-            // Some servers allow one connection only. A link can also run out, so then the first address is asked again.
-            let refused = (task.response as? HTTPURLResponse).map { $0.statusCode != 206 } ?? false
-            if refused && lines > 1 { lines = 1 } else { fails += 1; if refused { address = original } }
+            let status = (task.response as? HTTPURLResponse)?.statusCode ?? 206
+            // A server that is busy for a moment (502) only gets the same question again. 503 and the 400s mean too many
+            // connections, sometimes only until it has noticed that older ones are closed, so one more is tried again later.
+            let busy = status >= 500 && status != 503, refused = status != 206 && !busy, alone = loads.isEmpty
+            let first = Date() >= rest // several connections that break together are one failure
+            if refused {
+                lines = max(1, loads.count)
+                if first { pause = min(120, pause * 2) }
+                more = Date().addingTimeInterval(pause)
+                if alone { address = original } // or the link has run out
+            }
+            if first && (alone || status == 206) { fails += 1 }
             if fails > 8 { bad = true }
-            let wait = min(4, 0.25 * Double(fails + 1))
-            rest = Date().addingTimeInterval(wait)
+            let wait = alone || status == 206 ? min(4, 0.25 * Double(fails + 1)) : 0.3
+            rest = max(rest, Date().addingTimeInterval(wait))
             queue.asyncAfter(deadline: .now() + wait + 0.01) { [weak self] in self?.pump() }
         }
         readers.forEach(flow)
@@ -311,7 +355,7 @@ final class ReadAhead: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private func lead(_ reader: Reader) {
         // A player also asks again for a place it already had; only a place that is not joined to what is ready is a jump.
         let near = min(reader.at, position) / Self.part, far = max(reader.at, position) / Self.part
-        if far - near > 2, !(near..<far).allSatisfy({ parts[$0]?.full == true }) { jumped = Date() }
+        if far - near > 2, !(near..<far).allSatisfy({ parts[$0]?.full == true }) { jumped = Date(); pause = 5 }
         main = reader; position = reader.at
     }
     /// Hands the player what is there. A second, short read (the index at the end) must not move the download place.

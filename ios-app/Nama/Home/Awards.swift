@@ -238,14 +238,8 @@ enum AwardTables {
         return result
     }
     static func plain(_ html: String) -> String {
-        var text = html.replacingOccurrences(of: #"<sup[\s\S]*?</sup>"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
-        while let match = text.range(of: "&#x?[0-9a-fA-F]+;", options: .regularExpression) {
-            let code = text[match].dropFirst(2).dropLast(), hex = code.first == "x"
-            let scalar = UInt32(hex ? code.dropFirst() : code, radix: hex ? 16 : 10).flatMap(Unicode.Scalar.init)
-            text.replaceSubrange(match, with: scalar.map { String(Character($0)) } ?? "")
-        }
-        for (name, value) in [("&nbsp;", " "), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { text = text.replacingOccurrences(of: name, with: value) }
+        let text = html.replacingOccurrences(of: #"<sup[\s\S]*?</sup>"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression).unescaped
         return text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ")
     }
 }

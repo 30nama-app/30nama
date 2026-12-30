@@ -177,7 +177,7 @@ final class Discover: ObservableObject {
             cache.week = Week.current
             let month = Self.month
             cache.lists = cache.lists.filter {
-                $0.key.hasPrefix("month:\(month):") || $0.key.hasPrefix("favorites:")
+                $0.key.hasPrefix("month:\(month):") || $0.key.hasPrefix("favorites:") || $0.key.hasPrefix("watchlist:")
                     || ($0.key.hasPrefix("service:") && Date().timeIntervalSince($0.value.date) < 21 * day) // stays up until its next list is ready
             }
             cache.found = cache.found.filter { Date().timeIntervalSince($0.value.date) < ($0.value.post == nil ? 7 : 60) * day }
@@ -249,8 +249,10 @@ final class Discover: ObservableObject {
         failures = 0
         let week = Week.current
         if let scope = store.session?.scope, !store.onDeviceOnly {
-            await step("favorites:\(scope)", store, age: day) {
-                try await store.request("user_list", ["action": "list", "group": "favorite", "orderby": "add_list", "order": "DESC", "page": "1"], background: true).posts
+            for (key, group) in [("favorites", "favorite"), ("watchlist", "watchlist")] {
+                await step("\(key):\(scope)", store, age: day) {
+                    try await store.request("user_list", ["action": "list", "group": group, "orderby": "add_list", "order": "DESC", "page": "1"], background: true).posts
+                }
             }
         }
         for (kind, from) in [("movie", season), ("series", 0)] {
@@ -622,7 +624,16 @@ final class Discover: ObservableObject {
     // MARK: Taste
 
     /// The account's favorites on 30nama. Another profile's are in its taste.
-    private func favorites(_ store: AppStore) -> [Post] { store.onDeviceOnly ? [] : cache.lists["favorites:\(store.session?.scope ?? "")"]?.posts ?? [] }
+    func favorites(_ store: AppStore) -> [Post] { store.onDeviceOnly ? [] : cache.lists["favorites:\(store.session?.scope ?? "")"]?.posts ?? [] }
+    /// The account's watchlist on 30nama, also what was saved on its site or before this app.
+    func saved(_ store: AppStore) -> [Post] { store.onDeviceOnly ? [] : cache.lists["watchlist:\(store.session?.scope ?? "")"]?.posts ?? [] }
+    /// Not loved or saved any more, so the list from this morning must not say so.
+    func forget(_ id: String, from list: String = "favorites", _ store: AppStore) {
+        let key = "\(list):\(store.session?.scope ?? "")"
+        guard !store.onDeviceOnly, cache.lists[key]?.posts.contains(where: { $0.id == id }) == true else { return }
+        cache.lists[key]?.posts.removeAll { $0.id == id }
+        save()
+    }
     private func profile(_ store: AppStore) -> TasteProfile { TasteProfile(store: store, favorites: favorites(store)) }
     private func pickQueries(_ store: AppStore) -> [(key: String, query: TitleQuery)] {
         let profile = profile(store)
@@ -726,7 +737,7 @@ final class Discover: ObservableObject {
     private func ranked(_ profile: TasteProfile, _ store: AppStore) -> [Post] {
         guard profile.ready else { return [] }
         let queried = pickQueries(store).flatMap { shown($0.key, store) }
-        let others = cache.lists.keys.filter { !$0.hasPrefix("favorites:") && !$0.hasPrefix("pick:") }.sorted().flatMap { shown($0, store) } + home["suggested"].posts
+        let others = cache.lists.keys.filter { !$0.hasPrefix("favorites:") && !$0.hasPrefix("watchlist:") && !$0.hasPrefix("pick:") }.sorted().flatMap { shown($0, store) } + home["suggested"].posts
         let near = Set(anchors(store).flatMap { shown("because:\($0.post.id)", store) }.map(\.id)) // close to what you just liked
         var unique = Set<String>()
         let ranked = (queried + others).filter { unique.insert($0.id).inserted && !profile.seen.contains($0.id) && store.hidden($0) == nil && !$0.comingSoon }

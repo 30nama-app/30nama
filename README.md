@@ -17,13 +17,15 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 ## What you get
 
 - **Search in Persian or English**, with results as you type.
-- **Pick up where you left off**, on a Home page that learns what you like.
+- **Pick up where you left off**, on a Home page that learns what you like. Started something by mistake? Hold its poster there (on a TV, hold OK) to remove it.
 - **A profile for everyone at home.** Each person gets their own suggestions, lists and history.
 - **Browse by** streaming service, film studio, theme or award, such as Oscar winners.
-- **The best picture your account offers**, every time. You can lower it while watching.
+- **The best picture your account offers**, every time. You can lower it while watching, or choose another starting quality in Settings.
 - **Persian and English subtitles**, and trailers.
 - **Hide what you don't want to see**, one title or a whole genre.
 - **On phones and tablets:** download films and episodes to watch offline.
+- **Your phone as the remote** for a Samsung or LG TV: type or speak, choose what to play, pause and skip. No app needed, just scan the code on the TV.
+- **With the iPhone or iPad app too:** move a film between the phone and the TV at the same second, keep both at the same place with one tap, ask Siri, or describe what you feel like watching. [How to connect them](#connect-your-iphone-and-tv).
 
 ## Install on iPhone or iPad
 
@@ -106,10 +108,57 @@ Each person signs in with their own 30nama account.
 Install 30nama on my device. Follow https://github.com/30nama-app/30nama/blob/main/docs/AGENT_INSTALL.md
 ```
 
+## Connect your iPhone and TV
+
+For Samsung and LG TVs. The phone and the TV must be on the same Wi-Fi.
+
+1. On the TV, open 30nama and choose **Phone** in the side menu. A code appears.
+2. Scan it with the phone's camera. The page that opens is already a remote.
+3. To connect the app as well, tap **Connect the 30nama app** on that page, then **Connect**.
+
+Now you can:
+
+- Open **TV** in the app's menu. Everything is there: power, what plays, titles to play, and the TV's own buttons.
+- Touch the red line and pull it to any second. Slide your finger away from it for finer steps.
+- Pick the subtitles, and open **Subtitle Options** for their timing, size, color and brightness.
+- Tap **Play on TV** on any title, or the TV button while watching on the phone.
+- Tap **Watch Here** on the remote to go on watching on the phone.
+- Open **TV**, then the gear, then **Sync Now** so both know where you left each title. It also happens by itself while both apps are open.
+- **Turn a Samsung TV on and off, change the volume and use its arrows:** once, while the TV is on, tap **Allow This Phone** under **TV** in the app and choose **Allow** on the TV.
+- **Ask Siri**, for example "Continue watching on 30nama", "Pause 30nama" or "Open 30nama on the TV". Say it like "see nama".
+
+## Rate what you watch
+
+Every title has one rating button with three choices. Suggestions and AI learn from it.
+
+- **Love this:** counts the most, and adds the title to your Favorites.
+- **I like this:** more like it.
+- **Not for me:** it is no longer suggested, and you see less like it.
+
+Choose the same one again to take it back. Without opening a title: hold its poster on a phone, or hold OK on the TV. You can also hide a whole genre there.
+
+## Let AI pick for you
+
+On iPhone, iPad, Samsung TV and LG TV. It is optional and needs your own [OpenAI key](https://platform.openai.com/api-keys). Give that key a small spending limit.
+
+- **Picked by AI**, a row near the top of Home, chosen from what you loved, liked, disliked and watched. What you saved for later counts only a little. It changes only when you press refresh. A list costs a few cents.
+- **Ask in your own words** in Search, such as "a short funny film for tonight". A question costs one or two cents.
+- **Will I like it?** on every title's page: a score from 1 to 10 for you, and what the title is like without spoilers. Usually less than a cent, a little more for a new title, which AI looks up online first. The answer stays until you ask again.
+- **What AI knows about you**, read only from what you rated and watched. Less than a cent.
+- **What you tell AI**: a few words of your own, such as "no horror". They are only a hint; your ratings count more.
+
+Everything is on one **AI** page: the sparkles at the top of Home on iPhone, in Settings on iPad too, and in the menu on the TV. Each profile has its own, and a sync with the TV brings it to both.
+
+**Add the key on iPhone or iPad:** open the **AI** page.
+
+**Add the key on the TV:** open **AI → OpenAI key** in the menu, scan the code with your phone and paste the key on the page that opens. You can also type it with the TV remote. The phone and the TV each keep their own key.
+
 ## Your privacy
 
 - You sign in on 30nama's own page. This app never sees your 30nama password.
 - Your history, likes and downloads stay on your device. 30nama gets your favorites, watchlist and progress, so they work on your other devices.
+- The phone and the TV talk to each other directly at home. Only titles, positions, ratings, remote buttons and what you and AI wrote pass between them, never your account. A key that you paste for the TV is locked before it leaves the phone, and the TV never shows it or sends it back.
+- If you use AI, your question and the names of titles you loved, liked, disliked, saved or watched go to OpenAI with your own key, with the words you wrote for it. Never your account or your name. To keep your titles out of questions, turn off **Use My Taste** on the AI page. Then there are no new picks either.
 - There is no tracking.
 - The iPhone installer passes your Apple password to a free signing tool, which signs in to Apple. [How that works](ARCHITECTURE.md#how-the-iphone-installer-works).
 

@@ -28,12 +28,15 @@ print(f'Checking for {len(values)} personal values')
 needles = [(number, form) for number, v in enumerate(values, 1) for form in {v.lower().encode(code) for code in ('utf-8', 'utf-16-le', 'utf-16-be')}]
 private_key = re.compile(rb'-----begin [a-z ]*private key-----\s+[a-z0-9+/=\s:,-]{60}') # a real key, not a program that can read one
 
+openai_key = re.compile(rb'\bsk-(?:proj-|svcacct-|admin-)?[a-z0-9_-]{32,}')
+
 found = []
 def look(name, data):
     data = data.lower()
     hits = sorted({number for number, form in needles if form in data})
     if hits: found.append(f'{name} (value {", ".join(map(str, hits))})')
     if private_key.search(data): found.append(f'{name} (a private key)')
+    if openai_key.search(data): found.append(f'{name} (an OpenAI key)')
 def unpack(name, data):
     look(name, data) # an Android signature sits outside the zip contents
     if data[:4] == b'PK\3\4':

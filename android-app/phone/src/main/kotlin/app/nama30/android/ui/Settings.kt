@@ -80,7 +80,8 @@ fun SettingsPage() {
                 Toggle(store.tr("Next Episode Autoplay", "پخش خودکار قسمت بعد"), Prefs.autoplay) { Prefs.autoplay = it }
                 Toggle(store.tr("Automatically Skip Intro and Recap", "رد کردن خودکار مقدمه و خلاصه"), Prefs.autoSkip) { Prefs.autoSkip = it }
                 Picker(store.tr("Preferred Audio Mix", "میکس صدای دلخواه"), listOf("" to store.tr("Auto", "خودکار")) + AudioMix.entries.map { it.key to it.label }, Prefs.audioMix) { Prefs.audioMix = it }
-                Line(store.tr("New Playback Quality", "کیفیت پخش جدید"), value = store.tr("Highest", "بالاترین"))
+                Picker(store.tr("Starting Quality", "کیفیت شروع پخش"), listOf("highest" to store.tr("Highest", "بالاترین"), "auto" to store.tr("Auto", "خودکار")) +
+                    listOf("1080", "720", "480").map { it to store.tr("Up to ${it}p", "تا ${it}p") }, Prefs.startQuality) { Prefs.startQuality = it }
             }
         }
         item {

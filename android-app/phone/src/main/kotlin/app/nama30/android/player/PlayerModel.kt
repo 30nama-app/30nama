@@ -134,11 +134,13 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
     /** The copy saved on this device, which is always played before any stream. */
     private val savedSource get() = if (episode.id in brokenDownloads) null
         else Downloads.saved(store.scope, post, episode, only = episodes.size == 1)?.localSource
-    val highest: MediaSource?
-        get() {
-            val best = MediaSource.preferred(sources, AudioMix.entries.firstOrNull { it.key == Prefs.audioMix }) ?: return null
-            return sources.firstOrNull { it.id == selected?.id && it.supported && it.sameRendition(best) } ?: best
-        }
+    val highest get() = best(sources)
+    /** What a title starts with: the highest, unless Settings says otherwise. */
+    private val starting get() = best(MediaSource.ordered(sources, Prefs.startQuality))
+    private fun best(sources: List<MediaSource>): MediaSource? {
+        val best = MediaSource.preferred(sources, AudioMix.entries.firstOrNull { it.key == Prefs.audioMix }) ?: return null
+        return sources.firstOrNull { it.id == selected?.id && it.supported && it.sameRendition(best) } ?: best
+    }
     val availableSubtitles get() = episode.subtitles(selected)
     val availableMixes: List<MediaSource>
         get() = selected?.let { current -> sources.filter { it.supported && it.mix != null && it.sameRendition(current) }.distinctBy { it.mix } }.orEmpty()
@@ -231,7 +233,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
             sources = choices
             val chosen = wanted?.let { choices.firstOrNull { source -> source.supported && source.id == it.id } ?: choices.firstOrNull { source -> source.supported && source.sameKind(it) } }
             automaticSource = chosen == null
-            val best = chosen ?: highest
+            val best = chosen ?: starting
             if (best == null) {
                 problem = store.tr("30nama returned no compatible playback sources for this episode.", "منبع سازگار برای پخش این قسمت موجود نیست.")
                 loading = false
@@ -332,7 +334,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
             return start(index, position)
         }
         // Try others of the same or a higher resolution. A slow connection must never quietly reduce quality.
-        if (automaticSource && attempted.size < 6) sources.firstOrNull { it.supported && it.height >= source.height && key(it, preferred(it)) !in attempted }?.let {
+        if (automaticSource && attempted.size < 6) MediaSource.ordered(sources, Prefs.startQuality).firstOrNull { it.supported && it.height >= source.height && key(it, preferred(it)) !in attempted }?.let {
             return open(it, position, current)
         }
         // Stream links expire. Ask for new ones once before showing an error.
@@ -377,7 +379,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         waiting = false
         problem = null
         if (offline || previous?.local == true) {
-            val source = previous ?: highest
+            val source = previous ?: starting
             if (source != null) loadTask = scope.launch { open(source, position, current) }
             else { loading = false; problem = store.tr("The downloaded file is unavailable.", "فایل دانلود شده در دسترس نیست.") }
             return
@@ -398,7 +400,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
                 if (generation != current || closed) return@launch
                 sources = inspected
                 val match = if (automaticSource || previous == null) null else inspected.firstOrNull { it.supported && it.sameKind(previous) }
-                val source = match ?: highest
+                val source = match ?: starting
                 if (source == null) {
                     loading = false
                     problem = store.tr("30nama returned sources that neither player can open.", "منابع موجود با پخش‌کننده‌ها سازگار نیستند.")

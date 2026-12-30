@@ -6,6 +6,7 @@ struct SettingsView: View {
     @AppStorage("subtitle-size") private var size = 22.0
     @AppStorage("subtitle-color") private var color = "white"
     @AppStorage("subtitle-brightness") private var brightness = 1.0
+    @AppStorage(StartQuality.key) private var startQuality = StartQuality.highest.rawValue
     @AppStorage("autoplay") private var autoplay = true
     @AppStorage("auto-skip") private var autoSkip = false
     @AppStorage("preferred-audio-mix") private var preferredMix = "auto"
@@ -33,6 +34,10 @@ struct SettingsView: View {
             }
             Section(store.tr("Suggestions", "پیشنهادها")) {
                 NavigationLink(value: Route.taste) { Label(store.tr("Your Taste", "سلیقه شما"), systemImage: "hand.thumbsup") }
+                NavigationLink(value: Route.ai) { Label(store.tr("AI", "هوش مصنوعی"), systemImage: "sparkles") }
+            }
+            Section(store.tr("TV", "تلویزیون")) {
+                NavigationLink(value: Route.tv) { Label(store.tr("TV Connection and Sync", "اتصال و همگام‌سازی تلویزیون"), systemImage: "tv") }
             }
             Section(store.tr("Appearance", "نمایش")) {
                 Picker(store.tr("Language", "زبان"), selection: $store.language) {
@@ -40,7 +45,7 @@ struct SettingsView: View {
                 }
                 Toggle(store.tr("Reduce Motion", "کاهش حرکت"), isOn: $reduceMotion)
             }
-            Section(store.tr("Playback", "پخش")) {
+            Section {
                 Picker(store.tr("Player", "پخش‌کننده"), selection: $engine) {
                     Text(store.tr("Auto (AVPlayer / VLC)", "خودکار (AVPlayer / VLC)")).tag("auto")
                     Text(store.tr("Prefer AVPlayer", "ترجیح AVPlayer")).tag("native")
@@ -52,7 +57,12 @@ struct SettingsView: View {
                     Text(store.tr("Auto", "خودکار")).tag("auto")
                     ForEach(AudioMix.allCases, id: \.rawValue) { Text($0.label).tag($0.rawValue) }
                 }
-                LabeledContent(store.tr("New Playback Quality", "کیفیت پخش جدید"), value: store.tr("Highest", "بالاترین"))
+                Picker(store.tr("Starting Quality", "کیفیت شروع پخش"), selection: $startQuality) {
+                    ForEach(StartQuality.allCases, id: \.rawValue) { Text($0.name(store)).tag($0.rawValue) }
+                }
+            } header: { Text(store.tr("Playback", "پخش")) } footer: {
+                Text(store.tr("Every title starts with this quality. Auto lets a stream follow your internet speed. You can still change it while watching.",
+                              "همهٔ عنوان‌ها با این کیفیت شروع می‌شوند. «خودکار» کیفیت پخش آنلاین را با سرعت اینترنت هماهنگ می‌کند. هنگام تماشا هم می‌توانید عوضش کنید."))
             }
             Section(store.tr("Subtitles", "زیرنویس")) {
                 Picker(store.tr("Default Language", "زبان پیش‌فرض"), selection: $subtitle) {

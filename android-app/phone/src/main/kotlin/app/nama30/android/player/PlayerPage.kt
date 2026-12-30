@@ -262,7 +262,7 @@ private fun ColumnScope.Content(panel: Panel, model: PlayerModel, activity: Play
                 if (source != null) {
                     if (model.kind == EngineKind.EXO) Line(store.tr("Play This Source with VLC", "پخش این منبع با VLC"), color = Theme.red, onClick = { model.switchEngine(EngineKind.VLC); close() })
                     else Line(store.tr("Play This Source with ExoPlayer", "پخش این منبع با ExoPlayer"), color = Theme.red, onClick = { model.switchEngine(EngineKind.EXO); close() })
-                    if (source.adaptive) Line(store.tr("Adaptive HLS, kept at its highest quality.", "پخش تطبیقی HLS که روی بالاترین کیفیت نگه داشته می‌شود."), color = Theme.quiet)
+                    if (source.adaptive && !source.request.free) Line(store.tr("Adaptive HLS, kept at its highest quality.", "پخش تطبیقی HLS که روی بالاترین کیفیت نگه داشته می‌شود."), color = Theme.quiet)
                 }
                 if (model.partial && !model.playingDownload) Line(store.tr("Refresh Sources", "به‌روزرسانی منابع"), color = Theme.red, onClick = { model.retry(); close() })
             }

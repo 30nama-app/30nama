@@ -1,14 +1,38 @@
 import SwiftUI
 
+/// What the viewer thinks of a title. There is only ever one answer.
+enum Opinion: CaseIterable {
+    case dislike, like, love
+    var icon: String { switch self { case .dislike: "hand.thumbsdown"; case .like: "hand.thumbsup"; case .love: "heart" } }
+    @MainActor func name(_ store: AppStore) -> String {
+        switch self {
+        case .dislike: store.tr("Not for Me", "برای من نیست")
+        case .like: store.tr("I Like This", "دوستش دارم")
+        case .love: store.tr("Love This", "عاشقشم")
+        }
+    }
+}
+
 struct TasteMark: Codable, Equatable {
     var post: Post
-    /// 1 = like, -1 = hidden, 0 = no opinion.
+    /// 1 = like, -1 = not for me, 0 = neither. Love is `favorite`, so it is also in 30nama's own Favorites.
     var rating = 0
     var watched = false
     var favorite = false
     var watchlist = false
     var date = Date()
+    /// When each part was said. A sync with the TV keeps the newest of each, so a like there does not undo a watched mark from here.
+    /// Marks from before this have only `date`, which counts for what they do say.
+    var rated: Date?
+    var watchedOn: Date?
+    var listedOn: Date?
+    typealias Times = (opinion: Date, watched: Date, watchlist: Date)
+    var times: Times {
+        (rated ?? (rating != 0 || favorite ? date : .distantPast), watchedOn ?? (watched ? date : .distantPast), listedOn ?? (watchlist ? date : .distantPast))
+    }
     var empty: Bool { rating == 0 && !watched && !favorite && !watchlist }
+    /// Titles that were both liked and a favorite, from before there was one button, count as loved.
+    var opinion: Opinion? { rating < 0 ? .dislike : favorite ? .love : rating > 0 ? .like : nil }
 }
 
 struct TasteData: Codable, Equatable {
@@ -17,8 +41,10 @@ struct TasteData: Codable, Equatable {
     var asked = false
     /// Titles finished in earlier versions have been marked as watched.
     var imported: Bool?
-    /// Genres hidden with "Don't Show", by identifier. Hidden titles are the marks with a rating below 0.
+    /// Genres hidden with "Don't Show", by identifier. Titles that are "not for me" are the marks with a rating below 0.
     var hide: [String: HiddenGenre]?
+    /// When a mark or a hidden genre ("g:" and its identifier) was taken back, for a TV that still has it.
+    var off: [String: Date]?
 }
 
 struct HiddenGenre: Codable, Equatable {
@@ -31,7 +57,7 @@ enum Hidden: Equatable {
     case title, genre(String)
     @MainActor func note(_ store: AppStore) -> String {
         switch self {
-        case .title: store.tr("You hid this", "پنهان کرده‌اید")
+        case .title: store.tr("Not for you", "برای شما نیست")
         case .genre(let name): store.tr("You hid \(name)", "\(name) را پنهان کرده‌اید")
         }
     }
@@ -58,12 +84,18 @@ struct TasteProfile {
         for record in store.data.serverProgress.values { seen.insert(record.id) }
         for (index, post) in favorites.enumerated() {
             seen.insert(post.id)
-            signals[post.id] = (post, 2.5, Date().addingTimeInterval(-Double(index + 1) * 7 * 86400), true)
+            signals[post.id] = (post, 3, Date().addingTimeInterval(-Double(index + 1) * 7 * 86400), true)
         }
         for (id, mark) in store.taste.marks {
             if mark.rating != 0 || mark.watched || mark.favorite { seen.insert(id) }
-            let weight: Double = mark.rating < 0 ? -3 : mark.rating > 0 ? 3 : mark.favorite ? 2.5 : max(signals[id]?.weight ?? 0, 1)
-            signals[id] = (mark.post, weight, mark.date, mark.rating > 0 || mark.favorite)
+            let weight: Double, liked: Bool
+            switch mark.opinion {
+            case .dislike: (weight, liked) = (-3, false)
+            case .like: (weight, liked) = (2, true)
+            case .love: (weight, liked) = (3, true)
+            case nil: (weight, liked) = (max(signals[id]?.weight ?? 0, 1), signals[id]?.liked ?? false)
+            }
+            signals[id] = (mark.post, weight, mark.date, liked)
         }
         // Older history kept only genre names; learn their identifiers from newer titles.
         var slugs: [String: String] = [:]
@@ -251,7 +283,9 @@ struct TasteView: View {
                 Text(store.tr("Suggestions also use your 30nama favorites and what you watch in this app. Swipe a title to remove it.",
                               "پیشنهادها از علاقه‌مندی‌های ۳۰نما و تماشای شما در این برنامه هم استفاده می‌کنند. برای حذف، عنوان را بکشید."))
             }
-            section(store.tr("You Like", "دوست دارید"), marks { $0.rating > 0 }) { store.rate($0, 0) }
+            section(store.tr("You Love", "عاشقشان هستید"), marks { $0.opinion == .love }) { store.rate($0, nil) }
+            section(store.tr("You Like", "دوست دارید"), marks { $0.opinion == .like }) { store.rate($0, nil) }
+            section(store.tr("Not for You", "برای شما نیست"), marks { $0.opinion == .dislike }) { store.rate($0, nil) }
             let genres = (store.taste.hide ?? [:]).sorted { $0.value.date > $1.value.date }
             if !genres.isEmpty {
                 Section(store.tr("Hidden Genres", "ژانرهای پنهان")) {
@@ -263,11 +297,10 @@ struct TasteView: View {
                     }
                 }
             }
-            section(store.tr("Hidden Titles", "عنوان‌های پنهان"), marks { $0.rating < 0 }) { store.rate($0, 0) }
             section(store.tr("Watched", "دیده شده"), marks { $0.watched }) { store.setWatched($0, false) }
             Section {
                 Button(store.tr("Reset Taste", "بازنشانی سلیقه"), role: .destructive) { confirming = true }
-            } footer: { Text(store.tr("Clears likes. Watched marks and hidden titles stay.", "پسندها پاک می‌شوند. علامت‌های دیده شده و عنوان‌های پنهان می‌مانند.")) }
+            } footer: { Text(store.tr("Clears what you like and love. Watched marks and titles that are not for you stay.", "عنوان‌هایی که دوست دارید پاک می‌شوند. علامت‌های دیده شده و عنوان‌هایی که برای شما نیست می‌مانند.")) }
         }
         .scrollContentBackground(.hidden).background(Theme.background)
         .navigationTitle(store.tr("Your Taste", "سلیقه شما"))

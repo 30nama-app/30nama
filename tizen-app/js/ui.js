@@ -111,16 +111,28 @@
     }
     return c;
   };
-  // "Don't show": this title or one of its genres; `done(changed)` runs after a choice
-  ui.hideMenu = function (post, done) {
-    var T = N.taste, title = N.title(post), on = T.rating(post.id) < 0;
-    var items = [[N.t(on ? 'showTitle' : 'hideTitle'), function () { T.rate(post, on ? 0 : -1); N.toast(N.t(on ? 'shownT' : 'hiddenT').replace('%', title)); }]];
+  // One question about a title: not for me, like or love. The current answer again takes it back. `done()` runs after a choice.
+  ui.OPINIONS = [['nope', 'down'], ['like', 'up'], ['love', 'heart']];
+  ui.rateMenu = function (post, done) {
+    var T = N.taste, now = T.opinion(post.id), at = 1;
+    var items = ui.OPINIONS.map(function (o, i) {
+      var on = o[0] === now; if (on) at = i;
+      return [N.t(o[0]), function () {
+        T.judge(post, on ? '' : o[0]).catch(function () { N.toast(N.t('listFailed'), 3500); });
+        N.toast(N.t(on ? 'clearedT' : { nope: 'nopeT', like: 'likedT', love: 'lovedT' }[o[0]])); done();
+      }, o[1], 'rt' + (on ? ' on' : '')];
+    });
+    if ((post.genre || []).some(function (g) { return g && g.slug; })) items.push([N.t('hideOne'), function () { genreMenu(post, done); }, 'hide']);
+    N.choose({ cls: 'rate', title: N.title(post), body: N.t('rateBody'), items: items, focus: at });
+  };
+  function genreMenu(post, done) {
+    var T = N.taste, items = [];
     (post.genre || []).forEach(function (g) {
       if (!g || !g.slug) return; var h = T.genreHidden(g.slug), n = g.name || g.slug;
-      items.push([N.t(h ? 'showGenre' : 'hideGenre').replace('%', n), function () { T.hideGenre(g.slug, n, !h); N.toast(N.t(h ? 'shownT' : 'hiddenT').replace('%', n)); }]);
+      items.push([N.t(h ? 'showGenre' : 'hideGenre').replace('%', n), function () { T.hideGenre(g.slug, n, !h); N.toast(N.t(h ? 'shownT' : 'hiddenT').replace('%', n)); done(); }]);
     });
-    N.choose({ title: N.t('hideAsk'), body: N.t('hideBody'), items: items.map(function (x) { return [x[0], function () { x[1](); done(); }]; }) });
-  };
+    N.choose({ title: N.t('hideOne'), body: N.t('hideBody'), items: items });
+  }
   ui.badge = function (c, po) {
     var b = null;
     if (po.coming_soon) { b = el('div', 'bdg soon', N.t('soon')); }

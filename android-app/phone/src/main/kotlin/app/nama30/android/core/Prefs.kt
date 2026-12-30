@@ -37,6 +37,8 @@ object Prefs {
     var autoplay: Boolean by Setting("autoplay", true)
     var autoSkip: Boolean by Setting("auto-skip", false)
     var audioMix: String by Setting("preferred-audio-mix", "")
+    /** The quality a title starts with: highest, auto, or at most 1080, 720 or 480 lines. */
+    var startQuality: String by Setting("start-quality", "highest")
     var wifiOnly: Boolean by Setting("download-wifi-only", true)
     var reduceMotion: Boolean by Setting("reduce-motion", false)
     var engine: String by Setting("player-engine", "auto")

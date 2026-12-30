@@ -137,8 +137,8 @@ class ExoEngine(private val context: Context) : MediaEngine {
         ready = waiting
         player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
             .clearOverrides().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            // The best quality, also on a slow connection; it is lowered only by choice.
-            .setForceHighestSupportedBitrate(true)
+            // The best quality, also on a slow connection; it is lowered only by choice, or by the player when Settings says Auto.
+            .setForceHighestSupportedBitrate(!request.free)
             .setMaxVideoBitrate(if (request.ceiling > 0) request.ceiling else Int.MAX_VALUE).build()
         player.setSeekParameters(SeekParameters.EXACT)
         val item = MediaItem.Builder().setUri(request.url)

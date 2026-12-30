@@ -10,6 +10,8 @@
     ['series', 'series', function () { N.go('archive', { slug: 'series', name: N.t('series') }, { reset: true }); }],
     ['anime', 'anime', function () { N.go('archive', { slug: 'anime', name: N.t('anime') }, { reset: true }); }],
     ['archive', 'archive', function () { N.go('archive', {}, { reset: true }); }],
+    ['aiRail', 'ai', function () { N.go('ai', {}, { reset: true }); }],
+    ['phone', 'phone', function () { N.phone.show(); }],
     ['settings', 'settings', function () { N.go('settings', {}, { reset: true }); }],
     ['profile', 'user', function () { N.go('profiles', {}); }]
   ];
@@ -35,15 +37,15 @@
 
   /* ---------------- rail ---------------- */
   var rail = N.rail = { items: [], open: false, mem: null, pill: null, root: null };
-  var Y0 = 288, PITCH = 72;
+  var Y0 = 252, PITCH = 72;
   function yOf(i) { return Y0 + i * PITCH; }
   rail.build = function () {
     var r = rail.root = $('rail'); r.innerHTML = ''; rail.items = [];
     r.appendChild(el('div', 'rail-base')); r.appendChild(el('div', 'rail-scrim'));
     r.appendChild(el('div', 'rail-panel')); var br = el('div', 'rail-brand'); br.appendChild(N.ui.logo()); r.appendChild(br);
     rail.pill = el('div', 'rail-pill'); r.appendChild(rail.pill);
-    RAIL.forEach(function (m, i) {
-      var who = m[0] === 'profile'; if (who && !N.isLoggedIn()) return;
+    RAIL.filter(function (m) { return m[0] === 'profile' ? N.isLoggedIn() : m[0] !== 'phone' || N.phone.can(); }).forEach(function (m, i) {
+      var who = m[0] === 'profile';
       var b = el('button', 'ri'); b._key = m[0]; b._y = yOf(i); b.style.top = b._y + 'px';
       b.appendChild(who ? N.ui.avatar(N.profiles.current()) : N.ui.icon(m[1]));
       var lb = el('span', 'lb', who ? N.profiles.current().name : N.t(m[0])); lb.style.transitionDelay = (i * 20) + 'ms'; b.appendChild(lb);
@@ -65,6 +67,7 @@
     while (e && (e.name === 'details' || e.name === 'person') && i > 0) { i--; e = stack[i]; }
     if (!e) return '';
     if (e.name === 'archive' && e.params && (e.params.slug === 'movies' || e.params.slug === 'series' || e.params.slug === 'anime')) return e.params.slug;
+    if (e.name === 'ai' || e.name === 'ask') return 'aiRail';
     return e.name;
   };
   rail.mark = function () {
@@ -93,6 +96,7 @@
     }
   };
   rail.go = function (m) {
+    if (m[0] === 'phone') { rail.close(true); m[2](); return; } // the code, over the screen that is open
     var same = rail.curKey() === m[0];
     rail.close(false);
     if (same && current && stack.length === 1) { rail.mem = null; if (N.nav.cur && rail.isRail(N.nav.cur)) N.nav.clear(); N.nav.focusFirst(rootEl); return; }
@@ -127,8 +131,9 @@
   N.choose = function (o) {
     if (modal) return;
     var m = el('div', 'modal' + (o.cls ? ' ' + o.cls : '')), box = el('div', 'box'), list = el('div', 'choices'), first = null;
+    // an item is [label, action, icon, class]; o.focus is the place of the one that is focused
     box.appendChild(el('div', 'mt', o.title)); box.appendChild(el('div', 'mb', o.body || ''));
-    o.items.concat([[N.t('cancel'), function () {}]]).forEach(function (x) { var b = N.ui.btn(x[0], function () { N.closeModal(); x[1](); }, ''); first = first || b; list.appendChild(b); });
+    o.items.concat([[N.t('cancel'), function () {}]]).forEach(function (x, i) { var b = N.ui.btn(x[0], function () { N.closeModal(); x[1](); }, x[3] || '', x[2]); if (!first || i === o.focus) first = b; list.appendChild(b); });
     if (o.cls === 'long') { list.classList.add('scroll'); list.setAttribute('data-mv', '84'); }
     box.appendChild(list); m.appendChild(box); document.body.appendChild(m);
     modal = { el: m, prev: N.nav.cur };
@@ -210,9 +215,21 @@
   N.onLogout = function () { N.dropHome(); rail.build(); N.go('login', {}, { reset: true }); };
   N.onPlayerClosed = function () {
     N.api.drop(['stream', 'continue_watching']); // resume positions changed while playing
-    N.stage.restore();
+    N.stage.restore(); N.phone.closed();
     if (current && current.onPlayerClosed) current.onPlayerClosed();
     else if (N.nav.cur === null && rootEl) N.nav.focusFirst(rootEl);
+  };
+  N.where = function () { var e = stack[stack.length - 1]; return e ? e.name : ''; };
+  // the PLAY key and the phone: go on with what was watched last
+  N.playLast = function () {
+    N.last().then(function (x) {
+      if (N.player.open || !rail.visible()) return;
+      if (x) N.go('details', { id: x.id, autoplay: 1 }, { replace: N.where() === 'details' }); else N.toast(N.t('nothingLeft'), 3500);
+    });
+  };
+  N.nav.onPlay = function () {
+    if (!booted || modal || N.player.open || !rail.visible() || N.nav.scopes.length) return;
+    if (current && current.play) current.play(); else N.playLast();
   };
   N.rerender = function () { // re-render the current screen (language change etc.)
     var e = stack[stack.length - 1]; if (e) { if (current && current.focusState) { try { e.focus = current.focusState(); } catch (x) { e.focus = null; } } build(e); }
@@ -243,6 +260,7 @@
     }
     function start() {
       booted = true; if (N.isLoggedIn()) ask = N.profiles.open();
+      setTimeout(N.phone.wake, 1500);
       rail.build();
       var p = N.isLoggedIn() ? profile() : Promise.resolve();
       if (!fast) return p;

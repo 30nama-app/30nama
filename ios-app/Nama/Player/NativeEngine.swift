@@ -23,6 +23,23 @@ struct MediaTrack: Identifiable {
     let name: String
 }
 
+/// What is downloaded ahead of the picture.
+struct Ready {
+    /// Seconds of film. Counted from the bytes, because the place in the file does not tell the time: some scenes are larger.
+    var seconds = 0.0
+    /// The rest is only known when the app itself downloads ahead: bytes ready, at most, and bytes a second that arrive and that the film needs.
+    var bytes = 0, limit = 0, speed = 0.0, need = 0.0
+    var helped: Bool { need > 0 }
+    var slow: Bool { helped && speed > 0 && speed < need }
+
+    init(seconds: Double = 0) { self.seconds = seconds }
+    init(_ status: ReadAhead.Status, duration: Double, loaded: Double = 0) {
+        guard duration > 0 else { return }
+        need = Double(status.size) / duration; speed = status.speed
+        bytes = status.ready + Int(loaded * need); limit = status.limit; seconds = Double(bytes) / need
+    }
+}
+
 @MainActor
 protocol MediaEngine: AnyObject {
     var time: Double { get }
@@ -43,8 +60,8 @@ protocol MediaEngine: AnyObject {
     func selectSubtitle(_ id: String)
     func stop()
     /// Called every second while a film is open, also while paused. Downloads ahead, five minutes at most but only one
-    /// right after a jump, and returns the second up to which the film is ready (0: not known).
-    func readAhead() -> Double
+    /// right after a jump. `waiting`: the film stands still only until enough is ready.
+    func readAhead(waiting: Bool) -> Ready
 }
 
 @MainActor
@@ -67,6 +84,8 @@ final class NativeEngine: ObservableObject, MediaEngine {
     private var request = UUID()
     private var jumped = Date()
     private var ahead: ReadAhead?
+    /// Seconds that the player keeps itself while the helper downloads ahead.
+    private var own = 30.0
     private var source: MediaSource?
     private var external: NSKeyValueObservation?
     private var switching = false
@@ -128,7 +147,14 @@ final class NativeEngine: ObservableObject, MediaEngine {
         let item = AVPlayerItem(asset: asset)
         // This is only a ceiling on adaptive streams, never an exact bitrate lock.
         item.preferredPeakBitRate = Double(source.ceiling)
-        item.preferredForwardBufferDuration = ahead == nil ? 60 : 30
+        if let ahead {
+            // The film waits in the helper. The player has about 30 MB of its own; when it is asked to keep more, it throws
+            // parts away, asks for them again in hundreds of small pieces and stops all the time.
+            let length = finite(((try? await asset.load(.duration)) ?? .zero).seconds)
+            own = length > 0 ? min(30, max(2, 16_777_216 * length / Double(ahead.size))) : 30
+            guard loadID == id, !Task.isCancelled else { throw CancellationError() }
+        }
+        item.preferredForwardBufferDuration = ahead == nil ? 60 : own
         jumped = Date()
         player.replaceCurrentItem(with: item)
         let a = try? await asset.loadMediaSelectionGroup(for: .audible)
@@ -167,18 +193,17 @@ final class NativeEngine: ObservableObject, MediaEngine {
         jumped = Date()
         await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
     }
-    func readAhead() -> Double {
-        guard let item = player.currentItem else { return 0 }
+    func readAhead(waiting: Bool) -> Ready {
+        guard let item = player.currentItem else { return Ready() }
         // With the helper, the film waits there and not in the player.
-        let wanted: Double = ahead != nil ? 30 : Date().timeIntervalSince(jumped) < 20 ? 60 : 300
+        let wanted: Double = ahead != nil ? own : Date().timeIntervalSince(jumped) < 20 ? 60 : 300
         if item.preferredForwardBufferDuration != wanted { item.preferredForwardBufferDuration = wanted }
         let now = time
-        if let ahead {
-            ahead.update(time: now, duration: duration)
-            let end = ahead.status.end(duration)
-            if end > now { return end }
-        }
-        return item.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }.map { finite($0.end.seconds) } ?? 0
+        let loaded = item.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= now + 0.5 && $0.end.seconds >= now }.map { finite($0.end.seconds - now) } ?? 0
+        guard let ahead else { return Ready(seconds: loaded) }
+        ahead.update(time: now, duration: duration, waiting: waiting)
+        // The player takes a part into its own memory, also while it stands still.
+        return Ready(ahead.status, duration: duration, loaded: loaded)
     }
     func selectAudio(_ id: String) {
         guard let audioGroup, let option = audioOptions[id] else { return }

@@ -226,6 +226,15 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await check('library action labels stay centered in English and Persian',()=>{const e=document.querySelector('.lib-watchlist'),b=e.getBoundingClientRect(),l=document.querySelector('.lib-watchlist .io-label').getBoundingClientRect();return {ok:Math.abs((b.left+b.width/2)-(l.left+l.width/2))<2&&getComputedStyle(e).width==='72px'&&l.width>0,button:b.toJSON(),label:l.toJSON()};});
  await page.keyboard.press('Enter');await page.waitForTimeout(100);
  await check('library action toggles through the existing API and keeps focus',()=>({ok:N.lib.has('watchlist',1)&&N.nav.cur.classList.contains('lib-watchlist')&&N.nav.cur.classList.contains('on')&&!N.nav.cur.classList.contains('busy')}));
+ // A title that was started can be taken out of Continue watching on its own page, as if it was never played.
+ await check('a title that was not started has no remove button',()=>({ok:!document.querySelector('.btn.rm')}));
+ await page.evaluate(()=>{N.progress.save(1,{info:{file_id:3,season:1,episode:3}},600,3000,testPosts[0]);N.go('details',{id:1},{reset:true});});
+ await page.waitForSelector('.btn.rm');await page.waitForTimeout(500);await page.evaluate(()=>N.nav.focus(document.querySelector('.btn.rm')));await page.waitForTimeout(300);
+ await check('a started title resumes, and its remove button and label fit the screen',()=>{const l=document.querySelector('.btn.rm .io-label').getBoundingClientRect(),b=document.querySelector('.btn.rm').getBoundingClientRect();return {ok:/3/.test(document.querySelector('.d-btns .primary').textContent)&&l.left>=0&&l.right<=1920&&b.left>=60&&b.right<=1860&&document.querySelector('.x-eps .ep-p')!==null,l:l.toJSON(),b:b.toJSON(),t:document.querySelector('.d-btns .primary').textContent};});
+ await page.screenshot({path:path.join(out,lang+'-remove.png')});
+ await page.keyboard.press('Enter');await page.waitForSelector('.modal.show');await page.waitForTimeout(250);await page.screenshot({path:path.join(out,lang+'-remove-ask.png')});
+ await page.keyboard.press('Enter');await page.waitForFunction(()=>!document.querySelector('.btn.rm'));await page.waitForTimeout(200);
+ await check('removed: Play from the start, nothing in History, focus on Play',()=>{const p=document.querySelector('.d-btns .primary');return {ok:!/3/.test(p.textContent)&&N.nav.cur===p&&!N.progress.get(1)&&N.progress.history(1).total===0&&!document.querySelector('.x-eps .ep-p'),t:p.textContent,h:N.progress.history(1).total};});
  await page.evaluate(()=>N.go('mylist',{}, {reset:true}));await page.waitForSelector('.ggrid .card');await page.waitForTimeout(350);
  await page.keyboard.press('ArrowDown');
  await check('My List retains seven-column navigation after the merge',()=>{const a=[...document.querySelectorAll('.ggrid .card')];return {ok:a.length===17&&N.nav.cur===a[7]&&a[6]._cell.offsetTop===a[0]._cell.offsetTop&&a[7]._cell.offsetTop>a[0]._cell.offsetTop,count:a.length,index:a.indexOf(N.nav.cur)};});

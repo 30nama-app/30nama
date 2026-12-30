@@ -107,6 +107,7 @@ private struct AdvancedSearchCard: View {
 
 struct SearchView: View {
     @EnvironmentObject private var store: AppStore
+    @ObservedObject private var links = AppLinks.shared
     @State private var query = ""
     @State private var results: [Post] = []
     @State private var popular: [Post] = []
@@ -123,7 +124,7 @@ struct SearchView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    AdvancedSearchCard()
+                    VStack(spacing: 10) { AskCard(); AdvancedSearchCard() }
                     if !store.data.recentSearches.isEmpty {
                         HStack {
                             Text(store.tr("Recent Searches", "جستجوهای اخیر")).font(.headline)
@@ -144,7 +145,7 @@ struct SearchView: View {
                     if loading { ProgressView().frame(maxWidth: .infinity).padding() }
                     else if error == nil && results.isEmpty {
                         EmptyViewMessage(text: store.tr("No matching titles", "عنوانی یافت نشد"), icon: "magnifyingglass")
-                        AdvancedSearchCard()
+                        VStack(spacing: 10) { AskCard(text: query.trimmingCharacters(in: .whitespacesAndNewlines)); AdvancedSearchCard() }
                     }
                     if page < pages && !loading {
                         Button(store.tr("Load More", "نمایش بیشتر")) { Task { await search(query, nextPage: true) } }
@@ -154,6 +155,7 @@ struct SearchView: View {
                 if let error { RetryView(message: error) { refresh = UUID() } }
             }.padding(.vertical)
         }
+        .onChange(of: links.query, initial: true) { _, text in if let text { query = text; links.query = nil } }
         .navigationDestination(item: $opened) { DetailView(initial: $0) }
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: store.tr("Movies, series, people", "فیلم، سریال، افراد"))
         .onSubmit(of: .search) {

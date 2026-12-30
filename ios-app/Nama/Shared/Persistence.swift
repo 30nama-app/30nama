@@ -17,14 +17,15 @@ enum KeychainStore {
               let data = result as? Data else { return nil }
         return try? JSONDecoder().decode(type, from: data)
     }
-    static func save<T: Encodable>(_ value: T, key: String) throws {
+    /// `whenUnlocked`: readable only while the phone is unlocked. Neither kind ever leaves this device.
+    static func save<T: Encodable>(_ value: T, key: String, whenUnlocked: Bool = false) throws {
         let data = try JSONEncoder().encode(value)
         let attributes = query(key)
         var status = SecItemUpdate(attributes as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
             var new = attributes
             new[kSecValueData as String] = data
-            new[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            new[kSecAttrAccessible as String] = whenUnlocked ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             status = SecItemAdd(new as CFDictionary, nil)
         }
         guard status == errSecSuccess else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
@@ -41,6 +42,8 @@ struct AccountData: Codable {
     // Optional: absent in files saved by earlier versions.
     /// Where a removed title stood, so watching it further on another device brings it back.
     var dismissedAt: [String: DismissedPosition]?
+    /// When it was removed, for a TV that still has it.
+    var dismissedOn: [String: Date]?
     /// Removals 30nama has not confirmed yet.
     var pendingDismissals: Set<String>?
     /// Watchlist and favorites of a profile kept on this device only, newest first.

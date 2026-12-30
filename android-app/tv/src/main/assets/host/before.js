@@ -80,7 +80,8 @@
       be.duration = function () { return st.dur; };
       be.buffered = function () { return st.buf; };
       be.audioTracks = function () { return st.tracks.map(function (t) { return { id: t.id, label: t.name, sel: t.id === st.audio }; }); };
-      post('open', { id: st.id, url: url, start: st.start, hls: !/\.(mkv|mp4|m4v)([?#]|$)/i.test(url), mode: P.mode() });
+      var level = P.streamLevel(url); // the version of a stream that Settings asks for
+      post('open', { id: st.id, url: url, ceiling: level ? level.bandwidth : 0, height: level ? level.height : 0, free: !level, start: st.start, hls: !/\.(mkv|mp4|m4v)([?#]|$)/i.test(url), mode: P.mode() });
     },
     setDisplayRect: nothing, setDisplayMethod: nothing, setStreamingProperty: nothing, setBufferingParam: nothing,
     setListener: function (l) { listener = l; },

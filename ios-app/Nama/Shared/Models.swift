@@ -50,7 +50,7 @@ enum JSONValue: Codable, Sendable {
         keys.map { self[$0] }.first { !$0.isNull && !$0.text.isEmpty || !$0.object.isEmpty || !$0.array.isEmpty } ?? .null
     }
     var localized: LocalizedTitle {
-        LocalizedTitle(english: self["english"].text.nilIfEmpty ?? text, persian: self["local"].text)
+        LocalizedTitle(english: (self["english"].text.nilIfEmpty ?? text).unescaped, persian: self["local"].text.unescaped)
     }
     var entries: [JSONValue] {
         let v = first("posts", "items", "list")
@@ -61,6 +61,18 @@ enum JSONValue: Codable, Sendable {
 
 extension String {
     var nilIfEmpty: String? { isEmpty ? nil : self }
+    /// "England&#039;s" as "England's".
+    var unescaped: String {
+        guard contains("&") else { return self }
+        var text = self
+        while let match = text.range(of: "&#(x[0-9a-fA-F]+|[0-9]+);", options: .regularExpression) {
+            let code = text[match].dropFirst(2).dropLast(), hex = code.first == "x"
+            let scalar = UInt32(hex ? code.dropFirst() : code, radix: hex ? 16 : 10).flatMap(Unicode.Scalar.init)
+            text.replaceSubrange(match, with: scalar.map { String(Character($0)) } ?? "")
+        }
+        for (name, value) in [("&nbsp;", " "), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { text = text.replacingOccurrences(of: name, with: value) }
+        return text
+    }
     var secureURL: URL? {
         guard let url = URL(string: trimmingCharacters(in: .whitespacesAndNewlines)),
               url.scheme?.lowercased() == "https", url.host != nil, url.user == nil, url.password == nil else { return nil }
@@ -78,6 +90,14 @@ struct LocalizedTitle: Codable, Hashable, Sendable {
     var persian: String
     func value(_ fa: Bool) -> String {
         fa ? (persian.nilIfEmpty ?? english) : (english.nilIfEmpty ?? persian)
+    }
+}
+extension LocalizedTitle {
+    private enum Part: String, CodingKey { case english, persian }
+    /// What was saved before web codes were taken out is cleaned when it is read.
+    init(from decoder: Decoder) throws {
+        let box = try decoder.container(keyedBy: Part.self)
+        self.init(english: try box.decode(String.self, forKey: .english).unescaped, persian: try box.decode(String.self, forKey: .persian).unescaped)
     }
 }
 

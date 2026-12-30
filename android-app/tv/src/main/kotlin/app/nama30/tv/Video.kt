@@ -44,7 +44,8 @@ class Video(private val activity: Activity, private val stage: FrameLayout, priv
     fun open(message: JSONObject) {
         stop()
         val hls = message.getBoolean("hls")
-        session = Session(message.getInt("id"), MediaRequest(message.getString("url"), hls, adaptive = hls), message.getDouble("start"), message.getString("mode"))
+        session = Session(message.getInt("id"), MediaRequest(message.getString("url"), hls, adaptive = hls,
+            ceiling = if (hls) message.optInt("ceiling") else 0, height = message.optInt("height"), free = hls && message.optBoolean("free")), message.getDouble("start"), message.getString("mode"))
         speed = 1f
     }
     fun prepare(id: Int) {
