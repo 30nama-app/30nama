@@ -51,7 +51,20 @@ struct AccountData: Codable {
     var pendingDismissals: Set<String>?
     /// Watchlist and favorites of a profile that 30nama does not know, newest first.
     var lists: [String: [Post]]?
+    /// Every episode of a series, by title and then by `Episode.key`.
+    var episodes: [String: [String: EpisodeMark]]?
 
+    /// The titles used last stay; one title never pushes itself out.
+    mutating func trimEpisodes(keeping id: String) {
+        guard let all = episodes, all.values.reduce(0, { $0 + $1.count }) > 4000 else { return }
+        func last(_ marks: [String: EpisodeMark]) -> Date { marks.values.map { max($0.updated, $0.said) }.max() ?? .distantPast }
+        var left = 4000 - (all[id]?.count ?? 0), kept = all.filter { $0.key == id }
+        for (title, marks) in all.filter({ $0.key != id }).sorted(by: { last($0.value) > last($1.value) }) {
+            left -= marks.count
+            if left >= 0 { kept[title] = marks }
+        }
+        episodes = kept
+    }
     mutating func keepListed(_ post: Post, group: String, on: Bool) {
         let others = (lists?[group] ?? []).filter { $0.id != post.id }
         lists = (lists ?? [:]).merging([group: on ? [post] + others : others]) { _, new in new }

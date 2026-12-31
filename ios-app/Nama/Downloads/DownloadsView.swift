@@ -99,6 +99,8 @@ struct DownloadPickerView: View {
             if chosen.isEmpty { loading = false }
             else if selectedEpisode == chosen { await loadChoices() }
             else { selectedEpisode = chosen }
+            let named = EpisodeStills.named(catalogue.episodes, await EpisodeStills.load(post, catalogue.episodes)) // the download keeps the name
+            if !Task.isCancelled, episodes.count == named.count { episodes = named }
         } catch is CancellationError {} catch { loading = false; problem = error.localizedDescription }
     }
 
@@ -162,7 +164,7 @@ struct DownloadsView: View {
                             .frame(width: 56, height: 84).clipShape(RoundedRectangle(cornerRadius: 7))
                         VStack(alignment: .leading, spacing: 5) {
                             Text(record.post.title.value(store.fa)).font(.headline)
-                            if record.post.isSeries { Text("S\(record.season) · E\(record.episode)").font(.caption) }
+                            if record.post.isSeries { Text("\u{2066}" + Episode.label(record.season, record.episode) + "\u{2069}" + (record.title.value(store.fa).nilIfEmpty.map { "  " + $0 } ?? "")).font(.caption).lineLimit(1) }
                             Text([record.quality, record.available ? sizeText([record]) : nil].compactMap { $0 }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             Text(status(record)).font(.caption).foregroundStyle(record.available ? .green : .secondary)
                         }

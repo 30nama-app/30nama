@@ -205,6 +205,18 @@ struct ProgressRecord: Codable, Sendable, Identifiable {
     var fraction: Double { duration > 0 ? min(1, max(0, time / duration)) : 0 }
 }
 
+/// One episode's own place, and whether it was watched: an episode that is started again stays watched. Each has its own time, for the sync.
+struct EpisodeMark: Codable, Equatable, Sendable {
+    var time: Double = 0
+    var duration: Double = 0
+    var updated = Date.distantPast
+    var watched = false
+    var said = Date.distantPast
+    /// The second at which it goes on.
+    var place: Double { duration > 0 && time / duration < 0.95 ? time : 0 }
+    var part: Double { place > 0 ? place / duration : 0 }
+}
+
 struct Category: Identifiable, Hashable {
     let id: String
     let name: String

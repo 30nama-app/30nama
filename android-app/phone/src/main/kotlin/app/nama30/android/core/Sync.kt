@@ -37,7 +37,7 @@ object Sync {
             if (place == null && said == null) null
             else obj(*listOfNotNull("id" to id, "p" to card((record?.post ?: mark?.post)!!), place?.let { "r" to it }, said?.let { "m" to it }).toTypedArray())
         }
-        return obj("ai" to picks?.let { list -> obj("t" to list.date, "about" to list.about, "past" to list.past, "items" to list.items.map { obj("p" to card(it.post), "w" to it.reason) }) },
+        return obj("eps" to data.episodes.mapValues { title -> title.value.mapValues { (_, it) -> listOf(it.time, it.duration, it.updated, if (it.watched) 1 else 0, it.said) } }, "ai" to picks?.let { list -> obj("t" to list.date, "about" to list.about, "past" to list.past, "items" to list.items.map { obj("p" to card(it.post), "w" to it.reason) }) },
             "me" to mine.wire(::card), "find" to obj("on" to searches(data).map { obj("q" to it.first, "t" to it.second) }, "off" to data.clearedOn),
             "now" to System.currentTimeMillis(), "items" to items, "gone" to data.dismissedOn, "off" to taste.off,
             "hide" to taste.hide.mapValues { obj("n" to it.value.name, "t" to it.value.date) }, "asked" to taste.asked,
@@ -63,6 +63,21 @@ object Sync {
         val hide = taste.hide.toMutableMap()
         val titles = taste.titles.toMutableMap()
         val off = taste.off.toMutableMap()
+        val episodes = data.episodes.toMutableMap()
+        for ((id, theirs) in value["eps"].fields) for ((key, wire) in theirs.fields) {
+            val item = wire.array
+            if (item.size != 5 || 'x' !in key || key.length >= 30) continue
+            // The place and the mark each have their own newest.
+            val old = episodes[id]?.get(key) ?: EpisodeMark()
+            val at = if (item[2].double > 0) on(item[2]) else 0
+            val said = if (item[4].double > 0) on(item[4]) else 0
+            var new = old
+            if (at > old.updated + 1000) new = new.copy(time = item[0].double, duration = item[1].double, updated = at)
+            if (said > old.said + 1000) new = new.copy(watched = item[3].truth, said = said)
+            if (new == old) continue
+            episodes[id] = episodes[id].orEmpty() + (key to new)
+            changed += id
+        }
 
         for (item in value["items"].array) {
             val post = Post.from(item["p"]) ?: continue
@@ -182,7 +197,7 @@ object Sync {
                 clearedOn = cleared.entries.sortedByDescending { it.value }.take(100).associate { it.toPair() })
         }
         for (old in history.values.sortedByDescending { it.updated }.drop(300)) history -= old.id
-        var result = searched.copy(history = history, serverProgress = server, dismissed = dismissed, dismissedAt = dismissedAt, dismissedOn = dismissedOn, pendingDismissals = pending)
+        var result = searched.copy(history = history, serverProgress = server, dismissed = dismissed, dismissedAt = dismissedAt, dismissedOn = dismissedOn, pendingDismissals = pending, episodes = AccountData.trimmed(episodes))
         if (kept) for (post in hearts.values) result = result.follow(marks[post.id], post)
         // Titles were picked there, so they are not asked for here again.
         return Merged(result, taste.copy(marks = marks, hide = hide, titles = titles, off = off, asked = taste.asked || value["asked"].truth), list,

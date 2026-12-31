@@ -731,6 +731,39 @@
       return o;
     }).catch(function () { return {}; });
   };
+  // Where the intro and the recap of an episode are, for a file of which 30nama does not say so: {intro: [from, to], recap: [from, to]} in seconds,
+  // each null when unknown. IntroDB first (it may refuse a web page), then TheIntroDB. They get the IMDb number, season and episode, nothing else.
+  var skipMem = {};
+  function span(x) {
+    var best = null;
+    [].concat(x || []).forEach(function (v) {
+      if (!v || !(v.end_ms > 0)) return;
+      var a = (v.start_ms || 0) / 1000, b = v.end_ms / 1000, n = b - a;
+      if (n >= 5 && n <= 300 && (!best || n > best[1] - best[0])) best = [a, b]; // longer is not an intro but a mistake
+    });
+    return best;
+  }
+  // the credits at the end: where they start, and where they stop when something follows them
+  function tail(x) {
+    var all = [].concat(x || []).filter(function (v) { return v && v.start_ms > 0 && !(v.end_ms > 0 && v.end_ms - v.start_ms < 5000); }).sort(function (a, b) { return b.start_ms - a.start_ms; })[0];
+    return all ? { at: all.start_ms / 1000, end: all.end_ms > 0 ? all.end_ms / 1000 : 0 } : null;
+  }
+  D.skips = function (post, item, count) {
+    var info = item.info || {}, s = parseInt(info.season, 10) || 1, e = parseInt(info.episode, 10), key = post.id + ':' + s + 'x' + e;
+    if (!opts(post).is_series || !(e > 0)) return Promise.resolve(null);
+    if (!skipMem[key]) skipMem[key] = Promise.all([N.trailer.imdb(post, 'series'), D.episodes(post, s, count)]).then(function (r) {
+      if (!r[0]) return null;
+      var v = r[1][e] || { a: s, e: e }, q = '?imdb_id=' + r[0] + '&season=' + v.a + '&episode=' + v.e;
+      function ask(url) { return fetch(url + q).then(function (x) { return x.ok ? x.json() : null; }).catch(function () { return null; }); }
+      return ask('https://api.introdb.app/segments').then(function (a) {
+        var x = { intro: span(a && a.intro), recap: span(a && a.recap), credits: tail(a && a.outro) };
+        if (x.credits && a.post_credits && [].concat(a.post_credits).length) x.credits.more = true;
+        if ((x.intro || (a && a.no_intro)) && (x.credits || (a && a.no_outro))) return x;
+        return ask('https://api.theintrodb.org/v4/media').then(function (b) { if (!a && !b) return null; if (!a || !a.no_intro) x.intro = x.intro || span(b && b.intro); x.recap = x.recap || span(b && b.recap); x.credits = x.credits || tail(b && b.credits); return x; });
+      });
+    }).catch(function () { return null; }).then(function (x) { if (!x) delete skipMem[key]; return x; });
+    return skipMem[key];
+  };
 
   /* ---------- loading, one list at a time in the background ---------- */
   function whenIdle() { return new Promise(function (res) { (function wait() { if (N.player && N.player.open) setTimeout(wait, 5000); else res(); })(); }); }

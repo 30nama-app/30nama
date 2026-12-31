@@ -14,11 +14,11 @@ struct DownloadRecord: Identifiable, Codable {
     let season: String
     let episode: String
     let title: LocalizedTitle
-    let introStart: Double
-    let introEnd: Double
-    let recapStart: Double
-    let recapEnd: Double
-    let credits: Double
+    var introStart: Double
+    var introEnd: Double
+    var recapStart: Double
+    var recapEnd: Double
+    var credits: Double
     let container: String
     let height: Int
     let bandwidth: Int
@@ -269,6 +269,16 @@ final class OfflineDownloads: NSObject, ObservableObject {
         let record = DownloadRecord(scope: scope, post: post, item: episode, source: source)
         records.append(record); save()
         prepare(record.id, episode: episode, source: source, all: all, wifiOnly: wifiOnly)
+        if episode.introEnd <= 0 || episode.credits <= 0, let index = all.firstIndex(where: { $0.id == episode.id }) {
+            Task { // kept with the file, for watching without internet
+                guard let times = await SkipTimes.find(post, all, index), times.intro != nil || times.recap != nil || times.credits != nil else { return }
+                update(record.id) {
+                    if let credits = times.credits, credits.end == 0, !credits.more, $0.credits <= 0 { $0.credits = credits.start }
+                    if let intro = times.intro, $0.introEnd <= 0 { $0.introStart = intro.lowerBound; $0.introEnd = intro.upperBound }
+                    if let recap = times.recap, $0.recapEnd <= 0 { $0.recapStart = recap.lowerBound; $0.recapEnd = recap.upperBound }
+                }
+            }
+        }
     }
 
     private func prepare(_ id: UUID, episode: Episode, source: MediaSource, all: [Episode], wifiOnly: Bool) {
@@ -458,7 +468,7 @@ final class OfflineDownloads: NSObject, ObservableObject {
                     : lhs.season.localizedStandardCompare(rhs.season) == .orderedAscending
             }
         guard let index = episodes.firstIndex(where: { $0.id == record.episodeID || ($0.number == record.episode && $0.season == record.season) }) else { return nil }
-        let position = store.resume(record.post.id).flatMap { episodes[index].matches($0) ? $0.time : nil } ?? 0
+        let position = store.place(record.post, episodes[index])
         return PlaybackRequest(post: record.post, catalogue: PlaybackCatalogue(offlineEpisodes: episodes), index: index, position: position, offline: true)
     }
 

@@ -3,7 +3,7 @@
    reports to 30nama, because 30nama has one list per account. A phone app on the same Wi-Fi has the same profiles after a sync (P.meet, sync.js).
    Settings are shared. */
 (function () {
-  var OWN = ['taste', 'history', 'prog', 'wpLocal', 'wpServer', 'wpPosts', 'recentSearches', 'searchLog', 'lists', 'gone', 'aiPicks', 'aiMine', 'aiChat'];
+  var OWN = ['taste', 'history', 'prog', 'wpLocal', 'wpServer', 'wpPosts', 'eps', 'recentSearches', 'searchLog', 'lists', 'gone', 'aiPicks', 'aiMine', 'aiChat'];
   var get = N.store.get, del = N.store.del;
   var P = N.profiles = { id: '', MAX: 6, COLORS: ['#e5173f', '#2f7df6', '#17a673', '#f08c1a', '#8b5cf6', '#e0559f', '#0fa3b1', '#6b7785'] };
   function key(k, id) { return id && OWN.indexOf(k) >= 0 ? 'p.' + id + '.' + k : k; }

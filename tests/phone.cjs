@@ -104,6 +104,10 @@ const post = (url, body) => fetch(url, { method: 'POST', body: JSON.stringify(bo
       assert.deepStrictEqual(await sync({ acct: 'other' }), { error: 'account' }); assert.deepStrictEqual(await sync({ who: { name: 'Sara' } }), { error: 'profile' });
       const own = await sync({ who: { name: 'Sara', color: '#17a673' }, make: true, items: [{ id: '505', p: card('505', 'Hers'), r: place(1, 77, Date.now()) }] }); assert.ok(!own.mine && !own.items.length);
       assert.ok(await tv.evaluate(() => { const p = N.profiles.all().find(p => p.name === 'Sara'), none = !N.progress.get('505'), was = N.profiles.id; N.profiles.id = p.id; const t = N.progress.get('505'); N.profiles.id = was; N.profiles.remove(p.id); return none && t.time === 77; }), 'a profile keeps its own');
+      // Every episode has its own place, and its mark has its own time.
+      const then = Date.now() - 3 * hour; await tv.evaluate(b => N.store.set('eps', { 501: { '1x1': [100, 3000, b, 1, b], '1x2': [5, 3000, b, 0, 0] } }), then);
+      const epsBack = await sync({ eps: { 501: { '1x1': [50, 3000, then + hour, 0, 0], '1x2': [2, 9, then - hour, 1, then], '1x3': [7, 3000, then, 0, 0], 'x<': [1, 1, then, 1, then] }, __proto__: { '1x1': [1, 1, then, 1, then] } } });
+      assert.deepStrictEqual(epsBack.eps['501']['1x1'].slice(0, 2), [100, 3000]); assert.deepStrictEqual(await tv.evaluate(() => { const e = N.store.get('eps')['501']; return [e['1x1'][0], e['1x1'][3], e['1x2'][0], e['1x2'][3], e['1x3'][0], Object.keys(e).length]; }), [50, 1, 5, 1, 7, 3]);
       // Taste taken back on the TV does not return from a phone that still has it, and nobody is asked twice to pick titles.
       const old = Date.now() - 1000, liked = { items: [{ id: '506', p: card('506', 'Liked'), m: { r: 1, w: 0, t: old } }, { id: '507', p: card('507', 'Liked and seen'), m: { r: 1, w: 1, t: old } }], asked: true };
       await sync(liked); assert.deepStrictEqual(await tv.evaluate(() => [N.taste.rating(506), N.taste.rating(507), N.taste.asked()]), [1, 1, true]);

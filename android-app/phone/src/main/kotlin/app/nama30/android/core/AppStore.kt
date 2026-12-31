@@ -460,6 +460,37 @@ class AppStore(context: Context) {
         if (local != null && local.updated >= (server?.updated ?: 0)) return local.takeIf { !it.finished }
         return server?.takeIf { !it.finished && !removed(id, it.fileID, it.time) }
     }
+    /** For one title: tells of an episode how far it was watched, or null when it was never opened. */
+    fun marks(post: Post): (Episode) -> EpisodeMark? {
+        val own = data.episodes[post.id].orEmpty()
+        val last = lastPlayed(post.id)
+        return { episode ->
+            val mark = own[episode.key]
+            // Played before episodes had their own place, or on another device: only the last one is known.
+            if (last == null || mark != null && last.updated <= mark.updated + 1000 || !episode.matches(last)) mark
+            else EpisodeMark(last.time, last.duration, last.updated, mark?.watched == true || last.finished, mark?.said ?: 0)
+        }
+    }
+    private fun lastPlayed(id: String) = resume(id) ?: data.history[id]?.takeIf { id !in data.dismissed }
+    /** The second at which this film or episode goes on. */
+    fun place(post: Post, episode: Episode): Double =
+        if (post.isSeries && episode.key.isNotEmpty()) marks(post)(episode)?.place ?: 0.0 else resume(post.id)?.takeIf(episode::matches)?.time ?: 0.0
+    /** Where a title goes on, as the index of the episode and the second: what was played last, or the episode after it when that one is done. Null: from the start. */
+    fun goesOn(post: Post, episodes: List<Episode>): Pair<Int, Double>? {
+        val last = lastPlayed(post.id) ?: return null
+        val index = episodes.indexOfFirst { it.matches(last) }
+        if (index < 0) return null
+        val mark = if (post.isSeries) marks(post)(episodes[index]) else null
+        // Without a place it was marked as watched by hand.
+        if (!last.finished && !(mark != null && mark.watched && mark.time == 0.0)) return index to last.time
+        if (!post.isSeries) return null
+        return episodes.getOrNull(index + 1)?.let { index + 1 to place(post, it) }
+    }
+    fun setWatched(post: Post, episode: Episode, value: Boolean) {
+        if (episode.key.isEmpty()) return
+        val now = System.currentTimeMillis()
+        save(data.keepEpisode(post.id, episode.key, EpisodeMark(0.0, marks(post)(episode)?.duration ?: 0.0, now, value, now)))
+    }
     /** Whether the title is in Continue Watching. */
     fun started(id: String) = resume(id) != null || readyForNext(id) != null
     /** Removes a title from Continue Watching, as if it was never played: also from History, and from what the suggestions and the AI read.
@@ -501,7 +532,10 @@ class AppStore(context: Context) {
     fun report(post: Post, episode: Episode, time: Double, duration: Double, final: Boolean, offline: Boolean = false, last: Boolean = false) {
         if (!time.isFinite() || !duration.isFinite() || time < 1 || duration <= 0) return
         val record = ProgressRecord(post, episode.fileID, episode.season, episode.number, floor(time), floor(duration), System.currentTimeMillis())
-        save(data.copy(history = trimmed(data.history + (post.id to record)), dismissed = data.dismissed - post.id,
+        val old = data.episodes[post.id]?.get(episode.key)
+        val marked = if (!post.isSeries || episode.key.isEmpty()) data else data.keepEpisode(post.id, episode.key,
+            EpisodeMark(record.time, record.duration, record.updated, record.finished || old?.watched == true, if (record.finished) record.updated else old?.said ?: 0))
+        save(marked.copy(history = trimmed(data.history + (post.id to record)), dismissed = data.dismissed - post.id,
             dismissedAt = data.dismissedAt - post.id, dismissedOn = data.dismissedOn - post.id, pendingDismissals = data.pendingDismissals - post.id))
         if (last && record.finished && !isWatched(post.id)) setWatched(post, true)
         val session = session ?: return

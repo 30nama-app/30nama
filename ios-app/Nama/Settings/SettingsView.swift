@@ -90,7 +90,8 @@ struct SettingsView: View {
             }
             Section(store.tr("About", "درباره")) {
                 LabeledContent("30nama", value: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.0")
-                Text(store.tr("Based on 30nama-tizenos by Rebin Sharifi and 30nama-apps by thesaikodelik (MIT).", "بر اساس 30nama-tizenos و 30nama-apps (MIT)."))
+                Text(store.tr("Based on 30nama-tizenos by Rebin Sharifi and 30nama-apps by thesaikodelik (MIT). Skip Intro contains data from IntroDB (introdb.app), and uses TheIntroDB.",
+                              "بر اساس 30nama-tizenos و 30nama-apps (MIT). زمان تیتراژها شامل داده‌های IntroDB (introdb.app) و TheIntroDB است."))
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }

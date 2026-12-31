@@ -147,13 +147,18 @@ data class Episode(
     val introStart: Double = 0.0, val introEnd: Double = 0.0, val recapStart: Double = 0.0, val recapEnd: Double = 0.0, val credits: Double = 0.0,
 ) {
     val id get() = fileID.ifEmpty { "$season:$number" }
-    val label get() = "S" + season.ifEmpty { "1" } + " · E" + number.replace(Regex("""\s*[,&+\-–]\s*"""), "–")
+    val label get() = label(season, number)
+    /** Names an episode in `AccountData.episodes` and on the TV (tizen-app/js/progress.js). Empty without a number. */
+    val key get() = tidy(number).let { if (it.isEmpty()) "" else seasonNumber(season) + "x" + (it.toIntOrNull()?.toString() ?: it) }
     fun subtitles(source: MediaSource?) = subtitles + source?.matchedSubtitles.orEmpty()
     fun sameEpisode(other: Episode) = fileID.isNotEmpty() && fileID == other.fileID || season == other.season && sameNumber(number, other.number)
     fun matches(progress: ProgressRecord) = fileID.isNotEmpty() && progress.fileID == fileID ||
         number.isNotEmpty() && sameNumber(number, progress.episode) && season == seasonNumber(progress.season) || number.isEmpty() && progress.episode.isEmpty()
 
     companion object {
+        private val joined = Regex("""\s*[,&+\-–]\s*""")
+        private fun tidy(number: String) = number.trim().let { if (it.toIntOrNull() != null) it else it.replace(joined, "–") }
+        fun label(season: String, number: String) = "S" + seasonNumber(season) + " · E" + tidy(number)
         fun seasonNumber(raw: String) = Regex("""\d+""").find(raw)?.value?.toIntOrNull()?.toString() ?: "1"
         fun sameNumber(first: String, second: String): Boolean {
             val a = first.trim()
@@ -178,13 +183,16 @@ data class Episode(
             val mixed = choices.size > 1 || original == null && (stereo != null || surround != null)
             choices.map { (url, mix) -> MediaSource.from(url, entry["label"].text, entry).let { if (mixed) it.copy(mix = mix, mixGroup = base) else it } }
         }
+        private val noName = Regex("^\\s*((season|فصل)\\s*[0-9۰-۹]+\\s*[-–·:,]?\\s*)?(episode|قسمت)\\s*[0-9۰-۹]+\\s*$", RegexOption.IGNORE_CASE)
+        /** "Season 3 - Episode 5" is not a name. Without it the real one from outside shows. */
+        private fun real(name: String) = if (noName.matches(name)) "" else name
         fun from(dto: J): Episode {
             val info = dto["info"]
             val options = dto["options"]
             val file = dto["file"]
             val name = info.first("title", "name", "episode_name")
             return Episode(info["file_id"].text, info["post_id"].text, seasonNumber(info["season"].text), info.first("episode", "episode_number").text,
-                (if (name.isNull) dto["title"] else name).localized, options["token"].text, hls(file["m3u8"]),
+                (if (name.isNull) dto["title"] else name).localized.let { it.copy(english = real(it.english), persian = real(it.persian)) }, options["token"].text, hls(file["m3u8"]),
                 listOf("en", "fa").mapNotNull { language -> link(file["subtitle"][language])?.let { language to it } }.toMap(),
                 seconds(options["intro_start"]), seconds(options["intro_end"]), seconds(options["previously_start"]), seconds(options["previously_end"]), seconds(options["end"]))
         }
@@ -194,6 +202,11 @@ data class Episode(
 class PlaybackCatalogue(val episodes: List<Episode>, val serverProgress: J = J.Null, val partial: Boolean = false, val fetched: Long = System.currentTimeMillis()) {
     /** Stream links are reused for a short time to avoid asking 30nama twice before playback. */
     val fresh get() = System.currentTimeMillis() - fetched < 300_000
+    /** The names found for these episodes before; 30nama often has none. */
+    fun named(old: List<Episode>): PlaybackCatalogue {
+        val names = old.associate { it.key to it.title }
+        return PlaybackCatalogue(episodes.map { if (it.title.value(false).isEmpty() && it.key.isNotEmpty()) it.copy(title = names[it.key] ?: it.title) else it }, serverProgress, partial, fetched)
+    }
 
     companion object {
         fun from(stream: J, download: J, series: Boolean, partial: Boolean): PlaybackCatalogue {

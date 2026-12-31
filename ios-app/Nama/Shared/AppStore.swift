@@ -466,6 +466,42 @@ final class AppStore: ObservableObject {
         guard let server, !server.finished, !removed(postID, file: server.fileID, time: server.time) else { return nil }
         return server
     }
+    /// For one title: tells of an episode how far it was watched, or nil when it was never opened.
+    func marks(_ post: Post) -> (Episode) -> EpisodeMark? {
+        let own = data.episodes?[post.id] ?? [:], last = lastPlayed(post.id)
+        return { episode in
+            let mark = own[episode.key]
+            // Played before episodes had their own place, or on another device: only the last one is known.
+            guard let last, last.updated > mark?.updated.addingTimeInterval(1) ?? .distantPast || mark == nil, episode.matches(last) else { return mark }
+            return EpisodeMark(time: last.time, duration: last.duration, updated: last.updated, watched: mark?.watched == true || last.finished, said: mark?.said ?? .distantPast)
+        }
+    }
+    private func lastPlayed(_ id: String) -> ProgressRecord? { resume(id) ?? (data.dismissed.contains(id) ? nil : data.history[id]) }
+    /// The second at which this film or episode goes on.
+    func place(_ post: Post, _ episode: Episode) -> Double {
+        if post.isSeries && !episode.key.isEmpty { return marks(post)(episode)?.place ?? 0 }
+        return resume(post.id).flatMap { episode.matches($0) ? $0.time : nil } ?? 0
+    }
+    /// Where a title goes on: what was played last, or the episode after it when that one is done. Nil: from the start.
+    func goesOn(_ post: Post, _ episodes: [Episode]) -> (index: Int, time: Double)? {
+        guard let last = lastPlayed(post.id), let index = episodes.firstIndex(where: { $0.matches(last) }) else { return nil }
+        let mark = post.isSeries ? marks(post)(episodes[index]) : nil
+        // Without a place it was marked as watched by hand.
+        if !last.finished && !(mark?.watched == true && mark?.time == 0) { return (index, last.time) }
+        guard post.isSeries, index + 1 < episodes.count else { return nil }
+        return (index + 1, place(post, episodes[index + 1]))
+    }
+    func setWatched(_ post: Post, _ episode: Episode, _ value: Bool) {
+        guard !episode.key.isEmpty else { return }
+        let duration = marks(post)(episode)?.duration ?? 0, now = Date()
+        keepEpisode(post.id, episode.key, EpisodeMark(duration: duration, updated: now, watched: value, said: now))
+        saveData()
+    }
+    private func keepEpisode(_ id: String, _ key: String, _ mark: EpisodeMark) {
+        data.episodes = data.episodes ?? [:]
+        data.episodes?[id, default: [:]][key] = mark
+        data.trimEpisodes(keeping: id)
+    }
     /// Whether the title is in Continue Watching.
     func started(_ id: String) -> Bool { resume(id) != nil || readyForNext(id) != nil }
     /// Removes a title from Continue Watching, as if it was never played: also from History, and from what the suggestions and the AI read.
@@ -507,6 +543,11 @@ final class AppStore: ObservableObject {
         guard time.isFinite, duration.isFinite, time >= 1, duration > 0 else { return }
         let record = ProgressRecord(post: post, fileID: episode.fileID, season: episode.season, episode: episode.number,
                                     time: time.rounded(.down), duration: duration.rounded(.down), updated: Date())
+        if post.isSeries && !episode.key.isEmpty {
+            let old = data.episodes?[post.id]?[episode.key]
+            keepEpisode(post.id, episode.key, EpisodeMark(time: record.time, duration: record.duration, updated: record.updated,
+                                                          watched: record.finished || old?.watched == true, said: record.finished ? record.updated : old?.said ?? .distantPast))
+        }
         data.history[post.id] = record
         data.dismissed.remove(post.id)
         data.dismissedAt?.removeValue(forKey: post.id)
@@ -673,7 +714,8 @@ final class AppStore: ObservableObject {
         }
         var ai: Any = NSNull()
         if let picks { ai = ["t": ms(picks.date), "about": picks.about, "past": picks.past, "items": picks.items.map { ["p": $0.post.card(slugs), "w": $0.reason] as [String: Any] }] as [String: Any] }
-        return ["ai": ai, "me": mine.wire(ms) { $0.card(slugs) },
+        let episodes = (data.episodes ?? [:]).mapValues { $0.mapValues { [$0.time, $0.duration, ms(max($0.updated, never)), $0.watched ? 1 : 0, ms(max($0.said, never))] as [Any] } }
+        return ["ai": ai, "eps": episodes, "me": mine.wire(ms) { $0.card(slugs) },
                 "find": ["on": Self.searches(data).map { ["q": $0.term, "t": ms($0.date)] as [String: Any] }, "off": (data.clearedOn ?? [:]).mapValues(ms)] as [String: Any],
                 "now": ms(Date()), "acct": accountMark(key), "tap": tap, "make": true,
                 "who": ["main": id.isEmpty, "k": profile.mark, "name": profile.name, "color": profile.color] as [String: Any], "items": items,
@@ -721,6 +763,22 @@ final class AppStore: ObservableObject {
                 if kept && took { hearts[id] = own?.post ?? post }
             }
         }
+        for (id, marks) in value["eps"].object {
+            for (key, item) in marks.object {
+                let item = item.array
+                guard item.count == 5, key.contains("x"), key.count < 30 else { continue }
+                // The place and the mark each have their own newest.
+                let old = data.episodes?[id]?[key], at = item[2].double > 0 ? when(item[2]) : .distantPast, said = item[4].double > 0 ? when(item[4]) : .distantPast
+                var new = old ?? EpisodeMark()
+                if at > new.updated.addingTimeInterval(1) { new.time = item[0].double; new.duration = item[1].double; new.updated = at }
+                if said > new.said.addingTimeInterval(1) { new.watched = item[3].truth; new.said = said }
+                guard new != old ?? EpisodeMark() else { continue }
+                data.episodes = data.episodes ?? [:]
+                data.episodes?[id, default: [:]][key] = new
+                changed.insert(id)
+            }
+        }
+        data.trimEpisodes(keeping: "")
         for (id, date) in value["gone"].object {
             let at = when(date), last = [data.serverProgress[id], data.history[id]].compactMap { $0 }.max { $0.updated < $1.updated }
             guard !data.dismissed.contains(id), (data.history[id]?.updated ?? .distantPast) < at else { continue }

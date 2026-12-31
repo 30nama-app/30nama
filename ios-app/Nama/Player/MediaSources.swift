@@ -167,6 +167,14 @@ struct MediaSource: Identifiable, Hashable, Sendable {
     }
 }
 
+private extension LocalizedTitle {
+    /// "Season 3 - Episode 5" is not a name. Without it the real one from outside shows.
+    var realName: LocalizedTitle {
+        func clean(_ text: String) -> String { text.matching(#"^\s*((season|فصل)\s*[0-9۰-۹]+\s*[-–·:,]?\s*)?(episode|قسمت)\s*[0-9۰-۹]+\s*$"#) == nil ? text : "" }
+        return LocalizedTitle(english: clean(english), persian: clean(persian))
+    }
+}
+
 struct Episode: Identifiable, Sendable {
     var fileID: String
     var postID: String
@@ -182,9 +190,16 @@ struct Episode: Identifiable, Sendable {
     var recapEnd: Double
     var credits: Double
     var id: String { fileID.nilIfEmpty ?? season + ":" + number }
-    var episodeLabel: String {
-        "S" + (season.nilIfEmpty ?? "1") + " · E" +
-            number.replacingOccurrences(of: #"\s*[,&+\-–]\s*"#, with: "–", options: .regularExpression)
+    var episodeLabel: String { Self.label(season, number) }
+    static func label(_ season: String, _ number: String) -> String { "S" + seasonNumber(season) + " · E" + tidy(number) }
+    private static func tidy(_ number: String) -> String {
+        let number = number.trimmingCharacters(in: .whitespacesAndNewlines)
+        return Int(number) != nil ? number : number.replacingOccurrences(of: #"\s*[,&+\-–]\s*"#, with: "–", options: .regularExpression)
+    }
+    /// Names an episode in `AccountData.episodes` and on the TV (tizen-app/js/progress.js). Empty without a number.
+    var key: String {
+        let number = Self.tidy(number)
+        return number.isEmpty ? "" : Self.seasonNumber(season) + "x" + (Int(number).map(String.init) ?? number)
     }
 
     static func seasonNumber(_ raw: String) -> String {
@@ -218,7 +233,7 @@ struct Episode: Identifiable, Sendable {
         fileID = i["file_id"].text; postID = i["post_id"].text
         season = Self.seasonNumber(i["season"].text); number = i.first("episode", "episode_number").text
         let infoTitle = i.first("title", "name", "episode_name")
-        title = (infoTitle.isNull ? dto["title"] : infoTitle).localized; reportToken = o["token"].text
+        title = (infoTitle.isNull ? dto["title"] : infoTitle).localized.realName; reportToken = o["token"].text
         sources = Self.hls(f["m3u8"])
         subtitles = [:]
         for lang in ["en", "fa"] { if let url = Self.link(f["subtitle"][lang]) { subtitles[lang] = url } }
@@ -268,6 +283,16 @@ struct PlaybackCatalogue: Sendable {
     var fetched = Date()
     /// Stream links are reused for a short time to avoid asking the provider twice before playback.
     var fresh: Bool { Date().timeIntervalSince(fetched) < 300 }
+
+    /// The names found for these episodes before; 30nama often has none.
+    func named(like old: [Episode]) -> PlaybackCatalogue {
+        let names = Dictionary(old.map { ($0.key, $0.title) }) { first, _ in first }
+        var new = self
+        for index in new.episodes.indices where new.episodes[index].title.value(false).isEmpty && !new.episodes[index].key.isEmpty {
+            if let name = names[new.episodes[index].key] { new.episodes[index].title = name }
+        }
+        return new
+    }
 
     init(offlineEpisodes: [Episode]) {
         episodes = offlineEpisodes

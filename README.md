@@ -18,6 +18,8 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 
 - **Search in Persian or English**, with results as you type.
 - **Pick up where you left off**, on a Home page that learns what you like. Started something by mistake? Hold its poster there (on a TV, hold OK) to remove it.
+- **Every episode remembers where you stopped.** A tick shows the ones you finished, a thin line the ones you left halfway, and the button on the page says which one is next. Hold an episode to mark it yourself.
+- **Skip the intro and the credits.** A button jumps over the opening titles. At the end credits, **Next Episode** fills up in five seconds and starts by itself. Both work for each episode where the times are known.
 - **A profile for everyone at home.** Each person gets their own suggestions, lists and history. The phone and the TV have the same profiles.
 - **Browse by** streaming service, film studio, theme or award, such as Oscar winners of the past decades. Winners that 30nama does not have are marked.
 - **IMDb, Rotten Tomatoes and Metacritic scores** on a title's page.
@@ -26,6 +28,8 @@ Watch 30nama on your phone and TV, with your own account. It is free, has no ads
 - **Hide what you don't want to see**, one title or a whole genre.
 - **AI that knows your taste**, if you want it: picks for you, answers to "something short and funny", and "Will I like it?" on every title. [How it works](#let-ai-pick-for-you).
 - **On phones and tablets:** download films and episodes to watch offline.
+- **On iPhone and iPad:** leave the app and the film goes on in a small window.
+- **In a car's browser**, such as a Tesla's: put your own copy online, [here is how](car-app/README.md).
 - **Your phone as the remote** for a Samsung, LG or Android TV: type or speak, choose what to play, pause and skip. No app needed, just scan the code on the TV.
 - **With the phone app too:** move a film between the phone and the TV at the same second, keep both the same by themselves, or describe what you feel like watching. On iPhone you can also ask Siri. [How to connect them](#connect-your-phone-and-tv).
 

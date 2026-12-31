@@ -459,7 +459,7 @@
     o = o || {};
     var item = P.items[i]; if (!item) return;
     P.vTok = null;
-    P.reportNow();
+    P.reportNow(i === P.index + 1 && inCredits()); // on to the next one during the credits: this one was seen
     clearTimeout(P.reportT);
     clearTimeout(P.loadT); clearInterval(P.hbTimer);
     if (P.be) P.be.stop(); P.be = null;
@@ -505,7 +505,12 @@
     $('osd-hint').textContent = P.items.length > 1 ? N.t('hintPlayerEps') : N.t('hintPlayer');
     var start = 0, info = item.info || {};
     if (P.resume && (P.resume.idx === i || (info.file_id !== undefined && String(P.resume.file_id) === String(info.file_id)))) start = Number(P.resume.time) || 0;
+    else if (P.post && P.post.options && P.post.options.is_series) {
+      // every episode goes on where it was left; near the end it starts again, because its credits would jump on to the next
+      start = N.progress.place(P.post.id, item); if (N.progress.part(N.progress.look(P.post.id)(item)) > 0.9) start = 0;
+    }
     P.resume = null;
+    if (!(tn((item.options || {}).intro_end) > 0 && tn((item.options || {}).end) > 0)) N.discover.skips(P.post || {}, item, P.items.filter(function (x) { return (x.info || {}).season === info.season; }).length).then(function (x) { item.skips = x; });
     if (o.start !== undefined) start = o.start;
     if (!P.tries && !P.fromZero) P.first = m3u8;
     P.curUrl = m3u8; P.curDirect = isDirectUrl(m3u8); P.loadStart = start; P.subOffV = P.subOff();
@@ -626,14 +631,15 @@
       }
     });
   }
-  P.report = function (final) {
+  P.report = function (final, done) {
     if (!P.be || P.loading) return;
+    var at = done ? P.be.duration() : P.be.time();
     var item = P.items[P.index]; if (!item) return;
     if (!N.isLoggedIn()) return;
     var info = item.info || {}, u = N.session.user || {}, accountToken = N.session.token, post = P.post;
-    try { N.progress.save(info.post_id || (post && post.id), item, P.be.time(), P.be.duration(), post, P.index === P.items.length - 1); } catch (e) {}
+    try { N.progress.save(info.post_id || (post && post.id), item, at, P.be.duration(), post, P.index === P.items.length - 1); } catch (e) {}
     if (info.file_id === undefined || info.file_id === null || info.file_id === '') return; // synthesized from download links: nothing to report against
-    var time = Math.floor(P.be.time()), duration = Math.floor(P.be.duration());
+    var time = Math.floor(at), duration = Math.floor(P.be.duration());
     if (!isFinite(time) || !isFinite(duration) || time < 1 || duration <= 0) return;
     var p = {
       post_id: info.post_id || (P.post && P.post.id), file_id: info.file_id,
@@ -641,7 +647,7 @@
       token: (item.options && item.options.token) || ''
     };
     // Details can use this immediately after Back, before a fresh stream response.
-    P.last = { post_id: p.post_id, file_id: p.file_id, time: time, duration: duration };
+    P.last = { post_id: p.post_id, file_id: p.file_id, time: time, duration: duration, at: Date.now() };
     if (N.profiles.id) { N.wp.keep(p, info, post); return; } // only the account's own profile reports to 30nama
     // N.wp.sync reads the server's value before storing ours. Reports stay in order on one chain; a heartbeat
     // that finds the previous one still syncing is dropped (the next comes soon), final reports always queue.
@@ -650,7 +656,11 @@
     function send() { wpBusy--; sendReport(p, !!final, 0, accountToken); }
     wpChain = wpChain.then(function () { if (N.session && N.session.token === accountToken) return N.wp.sync(p, info, post); }).then(send, send);
   };
-  P.reportNow = function () { if (P.be && P.be.time() > 1) P.report(true); };
+  P.reportNow = function (done) { if (P.be && P.be.time() > 1) P.report(true, done); };
+  function inCredits() {
+    var it = P.items[P.index], d = P.be && !P.loading ? P.be.duration() : 0, at = it && d ? creditsAt(it.options || {}, (it.skips || {}).credits, d).at : 0;
+    return at > 0 && P.be.time() >= at;
+  }
 
   /* ---------- scrubber / OSD ---------- */
   function setT(id, txt) { var e = $(id); if (e._t !== txt) { e._t = txt; e.textContent = txt; } }
@@ -683,20 +693,29 @@
       setT('bub-t', N.fmtTime(tt)); setT('bub-d', (P.seekAcc > 0 ? '+' : '-') + fmtDelta(Math.abs(P.seekAcc)));
       $('scrub').querySelector('.bubble').style.transform = 'translateX(' + x.toFixed(1) + 'px)';
     }
-    var o = (P.items[P.index] || {}).options || {}, show = null;
-    var isS = tn(o.intro_end) > 0 && t >= tn(o.intro_start) && t < tn(o.intro_end) - 1;
-    var isP = !isS && tn(o.previously_end) > 0 && t >= tn(o.previously_start) && t < tn(o.previously_end) - 1;
-    if (isS) show = { label: N.t('skipIntro'), to: tn(o.intro_end) };
-    else if (isP) show = { label: N.t('skipRecap'), to: tn(o.previously_end) };
+    var it = P.items[P.index] || {}, o = it.options || {}, found = it.skips || {}, show = null;
+    // what 30nama says about its own file comes first
+    var intro = tn(o.intro_end) > 0 ? [tn(o.intro_start) || 0, tn(o.intro_end)] : found.intro, recap = tn(o.previously_end) > 0 ? [tn(o.previously_start) || 0, tn(o.previously_end)] : found.recap;
+    var inside = function (x) { return x && t >= x[0] && t < x[1] - 1; };
+    if (inside(intro)) show = { label: N.t('skipIntro'), to: intro[1] };
+    else if (inside(recap)) show = { label: N.t('skipRecap'), to: recap[1] };
     if (show && (!P.skip || P.skip.to !== show.to)) P.skipFocus = !P.paused; // it has just appeared
     P.skip = show;
     if (show) P.showSkip(show.label); else P.hideSkip();
     // up next at credits
-    var hasNext = P.index + 1 < P.items.length;
-    if (hasNext && tn(o.end) > 0 && t >= tn(o.end) && !unState) P.showUpNext();
-    else if (unState && tn(o.end) > 0 && t < tn(o.end) - 3 && !unState.dismissed) P.hideUpNext(true);
+    var cr = creditsAt(o, found.credits, d);
+    if (cr.at && P.index + 1 < P.items.length && !P.loading && t >= cr.at && !unState) P.showUpNext(cr.more);
+    else if (unState && t < cr.at - 3) P.hideUpNext(true);
     countUpNext();
   };
+  // Where the credits start: 30nama's own time, else the one from outside when it fits this file, else the last seconds.
+  // `more`: a scene follows them, so the next episode must not start by itself there.
+  var NEXT_MS = 5000;
+  function creditsAt(o, c, d) {
+    if (tn(o.end) > 0) return { at: tn(o.end) };
+    if (c && d && c.at > d * 0.6 && c.at < d - 6) return { at: c.at, more: !!c.more || c.end > 0 && d - c.end > 30 };
+    return { at: d > 120 ? d - NEXT_MS / 1000 - 1 : 0 };
+  }
   // The pill and the Up Next card are selected as soon as they appear, so OK skips or plays the next episode. Down lets go of
   // them and OK pauses again; Up selects them again. While paused OK always plays on.
   P.skipFocus = false;
@@ -736,6 +755,11 @@
     P.setSkipFocus(!!P.skip && !P.paused); if (unState) { unState.active = !P.paused; uSel(); }
     P.showOsd();
   };
+  P.restart = function () {
+    if (!P.be || P.loading) return;
+    clearTimeout(P.seekTimer); P.seekAcc = 0; P.seekN = 0; P.seekDir = 0; $('scrub').classList.remove('seeking');
+    P.hideUpNext(true); P.be.seek(0); if (P.paused) P.togglePause(); else P.showOsd();
+  };
   var SEEK_STEPS = [10, 10, 10, 10, 10, 20, 30, 60, 120, 180, 300]; // per consecutive press; last repeats (cap 300s, x3 for FF/RW -> cap 600s)
   P.seekN = 0; P.seekDir = 0;
   P.seekBy = function (dir, mult) {
@@ -753,21 +777,20 @@
   };
 
   /* ---------- up next ---------- */
-  P.showUpNext = function () {
+  P.showUpNext = function (stay) { // stay: it does not go on by itself
     var next = P.items[P.index + 1]; if (!next) return;
-    var u = $('upnext'), auto = N.store.get('autoplay', true);
+    var u = $('upnext'), auto = !stay && N.store.get('autoplay', true);
     var info = next.info || {};
     u.querySelector('.u1').textContent = N.t('nextEpisode');
     u.querySelector('.u2').textContent = 'S' + (info.season || 1) + ' · E' + N.ui.epLabel(info.episode, P.index + 2);
     var u3 = N.ui.mq(N.ui.epName(next) || N.title(P.post), 'u3'), o3 = u.querySelector('.u3'); o3.parentNode.replaceChild(u3, o3);
     var cv = N.ui.coverUrl(P.post) || N.ui.posterUrl(P.post);
     u.querySelector('.th').style.backgroundImage = cv ? 'url("' + cv + '")' : '';
-    $('un-play').textContent = N.t('playNow'); $('un-cred').textContent = N.t('credits');
-    unState = { sel: 'play', dismissed: false, auto: auto, active: !P.paused, left: 10000, at: Date.now() };
+    $('un-play').lastChild.textContent = N.t('playNow'); $('un-cred').textContent = N.t('credits');
+    unState = { sel: 'play', dismissed: false, auto: auto, active: !P.paused, left: NEXT_MS, at: Date.now() };
     uSel();
     u.classList.remove('hold', 'count'); u.classList.add('show'); N.ui.mqFit(u3);
     if (auto) { void u.offsetWidth; u.classList.add('count'); }
-    u.querySelector('.cd').style.display = auto ? '' : 'none';
   };
   // Counts by itself: TVs before 2022 do not report the end of an animation to a handler property, so the bar filled up
   // and nothing followed. It waits only while the viewer is choosing something or has paused.
@@ -861,15 +884,19 @@
     }));
     if (N.phone.can()) tab('phone', 'phone', N.t('phoneKey'), opts([{ label: N.t('phoneCode') }], function () { setTimeout(N.phone.show, 0); }), function () { P.closeMenu(); N.phone.show(); });
     function show(t) {
-      if (cur === t) return; cur = t; P.menuTab = t.key;
+      if (cur === t) return; cur = t; if (!t.act) P.menuTab = t.key;
       tabs.forEach(function (x) { x.el.classList.toggle('cur', x === t); });
       head.textContent = t.key === 'quality' ? readyText() : t.title; w.innerHTML = ''; w._ty = null; w.style.transform = ''; t.fill();
       var first = w.querySelector('.opt');
       if (first) { var own = first.onnav; first.onnav = function (dir) { if (dir === 'up') return t.el; return own ? own(dir) : false; }; }
     }
     function into() { return w.querySelector('.opt.sel') || w.querySelector('.opt') || true; }
+    var act = function (key, icon, title, go) { tab(key, icon, title, function () {}, function () { P.closeMenu(); go(); }); tabs[tabs.length - 1].act = true; };
+    if (P.index > 0) act('prev', 'prev', N.t('prevEpisode'), function () { P.playIndex(P.index - 1); });
+    act('restart', 'restart', N.t('fromBeginning'), P.restart);
+    tabs = tabs.filter(function (t) { return t.act; }).concat(tabs.filter(function (t) { return !t.act; })); // these two do something at once, so they stand apart in front
     tabs.forEach(function (t, i) {
-      var b = t.el = N.el('div', 'pmt f fl'); b.appendChild(N.ui.icon(t.icon)); bar.appendChild(b);
+      var b = t.el = N.el('div', 'pmt f fl'); b.appendChild(N.ui.icon(t.icon)); bar.appendChild(b); if (t.act && !tabs[i + 1].act) b.classList.add('act-end');
       b.onfocus2 = function () { show(t); };
       b.onclick = function () { if (t.enter) t.enter(); else { var d = into(); if (d !== true) N.nav.focus(d); } };
       b.onnav = function (dir) {
@@ -878,7 +905,7 @@
         var n = tabs[i + ui.step(dir)]; return n ? n.el : true;
       };
     });
-    var start = tabs[0];
+    var start = tabs.filter(function (t) { return !t.act; })[0];
     tabs.forEach(function (t) { if (t.key === P.menuTab) start = t; });
     show(start);
     m.classList.add('open'); P.menuOpen = true; N.nav.pushScope(m);
@@ -902,10 +929,11 @@
     var multi = seasons.length > 1; box.classList.toggle('ms', multi);
     // tile to focus when entering a season: the playing episode if it is in there, else the first
     function target() { for (var q = 0; q < tiles.length; q++) if (tiles[q]._idx === P.index) return tiles[q]; return tiles[0]; }
+    var look = N.progress.look(P.post.id);
     function build(s) {
       shown = s; tr.innerHTML = ''; tiles = [];
       map[s].forEach(function (i) {
-        var it = P.items[i], t = N.ui.epTile(it, i, {}); t._idx = i; t.onclick = function () { P.closeEps(); if (i === P.index) { if (P.paused) P.togglePause(); } else P.playIndex(i); };
+        var it = P.items[i], t = N.ui.epTile(it, i, { seen: look(it) }); t._idx = i; t.onclick = function () { P.closeEps(); if (i === P.index) { if (P.paused) P.togglePause(); } else P.playIndex(i); };
         t.onfocus2 = function () { N.ui.slideTo(tr, t._x); N.ui.epNear(tiles, tiles.indexOf(t)); };
         if (multi) t.onnav = function (dir) {
           if (dir !== 'up') return false;
@@ -916,7 +944,7 @@
         tr.appendChild(t); tiles.push(t);
       });
       for (var q = 0; q < tabs.children.length; q++) if (tabs.children[q].classList.toggle('cur', tabs.children[q]._s === s) && tabs.reveal) tabs.reveal(tabs.children[q], !box.classList.contains('open'));
-      hd.textContent = (multi ? '' : N.t('season') + ' ' + s + '  ·  ') + tiles.length + ' ' + N.t('episodes');
+      hd.textContent = (multi ? '' : N.t('season') + ' ' + s + '  ·  ') + N.ui.epCount(map[s].map(function (i) { return P.items[i]; }), look);
       N.ui.layoutTrack(tr, tiles, tiles.map(function () { return 360; }));
       tiles._at = Math.max(0, tiles.indexOf(target())); N.ui.epPics(P.post, s, tiles);
       // start from a clean transform (nothing left over from a previous season); put the target episode at the start edge without animating
@@ -933,7 +961,7 @@
       };
       tabs.appendChild(t);
     });
-    if (multi) N.ui.tabStrip(tabs);
+    if (multi) N.ui.tabStrip(tabs, 1220);
     build(curS);
     box.classList.add('open'); epsOpen = true; N.nav.pushScope(box);
     N.nav.focus(target(), true); $('osd').classList.remove('off'); $('player').classList.add('osd-on');

@@ -112,8 +112,8 @@ fun SettingsPage() {
             }
         }
         item {
-            Section(store.tr("About", "درباره"), store.tr("Based on 30nama-tizenos by Rebin Sharifi and 30nama-apps by thesaikodelik (MIT). Plays with ExoPlayer and VLC (libVLC, LGPL 2.1). Icons: Material Symbols by Google (Apache 2.0).",
-                "بر اساس 30nama-tizenos و 30nama-apps (MIT). پخش با ExoPlayer و VLC (libVLC، LGPL 2.1). نمادها: Material Symbols از گوگل (Apache 2.0).")) {
+            Section(store.tr("About", "درباره"), store.tr("Based on 30nama-tizenos by Rebin Sharifi and 30nama-apps by thesaikodelik (MIT). Plays with ExoPlayer and VLC (libVLC, LGPL 2.1). Icons: Material Symbols by Google (Apache 2.0). Skip Intro contains data from IntroDB (introdb.app), and uses TheIntroDB.",
+                "بر اساس 30nama-tizenos و 30nama-apps (MIT). پخش با ExoPlayer و VLC (libVLC، LGPL 2.1). نمادها: Material Symbols از گوگل (Apache 2.0). زمان تیتراژها شامل داده‌های IntroDB (introdb.app) و TheIntroDB است.")) {
                 Line("30nama", value = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty() })
             }
         }

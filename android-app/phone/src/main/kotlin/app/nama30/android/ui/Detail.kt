@@ -10,6 +10,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -70,6 +71,7 @@ import androidx.compose.ui.unit.sp
 import app.nama30.android.R
 import app.nama30.android.ask.TitleVerdict
 import app.nama30.android.core.AppStore
+import app.nama30.android.core.EpisodeMark
 import app.nama30.android.core.Opinion
 import app.nama30.android.core.Post
 import app.nama30.android.core.Prefs
@@ -125,11 +127,16 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
     val episodes get() = catalogue?.episodes.orEmpty()
     val seasons get() = episodes.map { it.season }.distinct().sortedWith(natural)
     val resume get() = store.resume(post.id)
-    val resumeIndex: Int
+    val resumeIndex get() = store.goesOn(post, episodes)?.first ?: 0
+    /** What Play does, and for a series with which episode. */
+    val playWords: Pair<String, String>
         get() {
-            resume?.let { value -> return episodes.indexOfFirst { it.matches(value) }.coerceAtLeast(0) }
-            val done = store.readyForNext(post.id)?.let { value -> episodes.indexOfFirst { it.matches(value) } } ?: -1
-            return if (done < 0) 0 else minOf(done + 1, episodes.lastIndex)
+            val resuming = store.tr("Resume", "ادامه")
+            val play = store.tr("Play", "پخش")
+            fun apart(label: String) = "\u2066" + label + "\u2069" // stays in this order in Persian too
+            if (episodes.isEmpty()) return resume?.let { resuming to if (post.isSeries && it.episode.isNotEmpty()) apart(Episode.label(it.season, it.episode)) else "" } ?: (play to "")
+            val (index, time) = store.goesOn(post, episodes) ?: return play to ""
+            return (if (time > 0) resuming else play) to if (post.isSeries && episodes[index].number.isNotEmpty()) apart(episodes[index].label) else ""
         }
     val saved get() = Downloads.saved(store.scope, post)
     fun savedRecord(episode: Episode) = Downloads.saved(store.scope, post, episode, only = episodes.size == 1)
@@ -140,7 +147,7 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
             val records = saved
             if (!post.isSeries) return records.firstOrNull()
             resume?.let { value -> records.firstOrNull { it.localEpisode?.matches(value) == true }?.let { return it } }
-            return if (fetching) null else records.firstOrNull()
+            return if (fetching) null else store.goesOn(post, records.mapNotNull { it.localEpisode })?.let { records.getOrNull(it.first) } ?: records.firstOrNull()
         }
     val waitingToPlay get() = fetching && store.signedIn && instantDownload == null
 
@@ -171,7 +178,12 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
                     catch (problem: CancellationException) { throw problem } catch (problem: Exception) { playbackError = problem.readable }
                 episodes.getOrNull(resumeIndex)?.let { season = it.season }
                 catalogue?.let { store.noteFinished(post, it) }
-                launch { stills = EpisodeStills.load(post, episodes) }
+                launch {
+                    val all = episodes
+                    val found = EpisodeStills.load(post, all)
+                    stills = found
+                    catalogue = catalogue?.named(EpisodeStills.named(all, found)) // for the player and the lists of episodes
+                }
                 if (detail == null) error = store.tr("Some title details are unavailable.", "برخی جزئیات در دسترس نیست.")
                 fetching = false
                 if (autoPlay && !autoStarted) { autoStarted = true; start(null) }
@@ -200,7 +212,7 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
         fetching = true
         playbackError = null
         try {
-            val result = store.playback(post)
+            val result = store.playback(post).named(episodes)
             catalogue = result
             if (result.episodes.isEmpty()) throw ProviderError.Unavailable()
             val chosen = (old?.let { item -> result.episodes.indexOfFirst { it.sameEpisode(item) } }?.takeIf { it >= 0 }) ?: resumeIndex
@@ -208,7 +220,7 @@ private class DetailModel(private val initial: Post, private val autoPlay: Boole
         } catch (problem: CancellationException) { throw problem } catch (problem: Exception) { playbackError = problem.readable }
         fetching = false
     }
-    private fun position(episode: Episode) = resume?.takeIf(episode::matches)?.time ?: 0.0
+    private fun position(episode: Episode) = store.place(post, episode)
     fun toggleWatchlist() {
         if (!store.signedIn) { store.loginPresented = true; return }
         changing = true
@@ -231,12 +243,16 @@ fun DetailPage(screen: Screen.Title) {
     val model = held("detail") { DetailModel(screen.post, screen.play, store, it.scope, context.applicationContext) }
     LaunchedEffect(store.language) { model.show() }
     var removing by remember { mutableStateOf(emptyList<DownloadRecord>()) }
+    // Back from the player: the list goes to where it stopped, perhaps in the next season.
+    LaunchedEffect(model.resumeIndex) { model.episodes.getOrNull(model.resumeIndex)?.let { model.season = it.season } }
+    var earlier by remember(model.season, model.resumeIndex) { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
     val post = model.post
     val resume = model.resume
+    val mark = store.marks(post)
     if (forgetting) Confirm(store.tr("Remove from Continue Watching?", "از ادامه تماشا حذف شود؟"), store.tr("Remove", "حذف"), { forgetting = false },
-        store.tr("As if you never played it: your place is forgotten, and it leaves History and the AI picks. Your rating stays.",
-            "انگار هرگز پخش نشده: جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما می‌ماند.")) { store.dismiss(post) }
+        store.tr("Your place is forgotten, and it leaves History and the AI picks. Your rating stays, and so do the marks on episodes.",
+            "جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما و علامت قسمت‌ها می‌ماند.")) { store.dismiss(post) }
     val saved = model.saved
     val title = post.title.value(store.fa)
     if (removing.isNotEmpty()) Confirm(if (removing.size > 1) store.tr("Delete ${removing.size} downloads?", "${removing.size} دانلود حذف شود؟") else store.tr("Delete this download?", "این دانلود حذف شود؟"),
@@ -298,15 +314,38 @@ fun DetailPage(screen: Screen.Title) {
                         Text(post.cast.joinToString(" · "), color = Theme.quiet, fontSize = 15.sp, lineHeight = 22.sp)
                     }
                     if (post.isSeries && model.episodes.isNotEmpty()) {
-                        Text(store.tr("Episodes", "قسمت‌ها"), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                        val watched = model.episodes.filter { mark(it)?.watched == true }.groupingBy { it.season }.eachCount()
+                        val count = watched.values.sum()
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(store.tr("Episodes", "قسمت‌ها"), Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.Bold)
+                            if (count > 0) Text(store.tr("$count of ${model.episodes.size} watched", "$count از ${model.episodes.size} دیده شده"), color = Theme.quiet, fontSize = 13.sp)
+                        }
                         if (model.seasons.size > 1) Box(Modifier.clip(RoundedCornerShape(10.dp)).background(Theme.card)) {
-                            Picker(store.tr("Season", "فصل"), model.seasons.map { it to it }, model.season) { model.season = it }
+                            Picker(store.tr("Season", "فصل"), model.seasons.map { season ->
+                                val all = model.episodes.count { it.season == season }
+                                val seen = watched[season] ?: 0
+                                season to season + if (seen == 0) "" else if (seen == all) "  ✓" else "  ·  \u2066$seen/$all\u2069"
+                            }, model.season) { model.season = it }
                         }
                     }
                 }
             }
-            if (post.isSeries) items(model.episodes.withIndex().filter { it.value.season == model.season }, { it.index }) { (index, episode) ->
-                EpisodeRow(index, episode, model, onPlay = { model.play(index) }) { removing = listOf(it) }
+            // Opens where the viewer is: the episodes before it wait behind one row.
+            val list = model.episodes.withIndex().filter { it.value.season == model.season }
+            val goes = store.goesOn(post, model.episodes)
+            val at = list.indexOfFirst { it.index == goes?.first }
+            val hidden = if (earlier || at < 3) 0 else at - 1
+            if (post.isSeries && hidden > 0) item("earlier") {
+                Row(Modifier.fillMaxWidth().clickable(role = Role.Button) { earlier = true }.heightIn(min = 44.dp), Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), Alignment.CenterVertically) {
+                    Glyph(R.drawable.ic_chevron_up, size = 18.dp, tint = Theme.quiet)
+                    val first = list.first().value.number
+                    val last = list[hidden - 1].value.number
+                    Text(store.tr("Episodes $first–$last", "قسمت‌های $first تا $last"), color = Theme.quiet, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                }
+            }
+            if (post.isSeries) items(list.drop(hidden), { it.index }) { (index, episode) ->
+                val here = if (goes?.first != index) null else if (goes.second > 0) store.tr("You are here", "اینجا هستید") else store.tr("Up next", "بعدی")
+                EpisodeRow(index, episode, model, mark(episode), here, onPlay = { model.play(index) }) { removing = listOf(it) }
             }
             item { Box(Modifier.padding(top = 20.dp)) { PosterRail(store.tr("More Like This", "مشابه این عنوان"), model.similar) } }
         }
@@ -317,19 +356,25 @@ fun DetailPage(screen: Screen.Title) {
 }
 
 @Composable
-private fun EpisodeRow(index: Int, episode: Episode, model: DetailModel, onPlay: () -> Unit, onDelete: (DownloadRecord) -> Unit) {
+private fun EpisodeRow(index: Int, episode: Episode, model: DetailModel, mark: EpisodeMark?, here: String?, onPlay: () -> Unit, onDelete: (DownloadRecord) -> Unit) {
     val store = LocalStore.current
     val record = model.savedRecord(episode)
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp).clip(RoundedCornerShape(10.dp)).background(Theme.card)
-        .combinedClickable(onLongClick = if (record != null || TVLink.connected) ({ menu = true }) else null, onClick = onPlay).heightIn(min = 64.dp).padding(12.dp),
+        .then(if (here != null) Modifier.border(1.5.dp, Theme.red.copy(alpha = 0.7f), RoundedCornerShape(10.dp)) else Modifier)
+        .combinedClickable(onLongClick = { menu = true }, onClick = onPlay).heightIn(min = 64.dp).padding(12.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-        EpisodeLabel(episode, model.stills[index], Modifier.weight(1f), model.resume?.takeIf(episode::matches)?.fraction)
+        EpisodeLabel(episode, model.stills[index], Modifier.weight(1f), mark, here)
         if (record != null) IconButton(R.drawable.ic_check_circle_fill, store.tr("Downloaded", "دانلود شده"), tint = Theme.green) { menu = true }
         Box {
             Glyph(R.drawable.ic_chevron_right, size = 20.dp, tint = Theme.quiet)
             DropdownMenu(menu, { menu = false }, containerColor = Theme.card) {
                 PlayOnTVRow(model.post, episode) { menu = false }
+                val done = mark?.watched == true
+                MenuRow(if (done) store.tr("Mark as Not Watched", "این قسمت را ندیده‌ام") else store.tr("Mark as Watched", "این قسمت را دیده‌ام"), if (done) R.drawable.ic_visibility_off else R.drawable.ic_visibility) {
+                    menu = false
+                    store.setWatched(model.post, episode, !done)
+                }
                 if (record != null) MenuRow(store.tr("Delete Download", "حذف دانلود"), R.drawable.ic_delete, Theme.red) { menu = false; onDelete(record) }
             }
         }
@@ -387,7 +432,7 @@ fun QualityPicker(overlay: Overlay.QualityPicker) {
     }
 }
 
-/** One compact row: Play, then round icon buttons. On a narrow phone Play shows only its icon. */
+/** One compact row: Play with its episode under it, then round icon buttons. On a narrow phone Play shows only its icon. */
 @Composable
 private fun Actions(model: DetailModel) = BoxWithConstraints {
     val store = LocalStore.current
@@ -397,7 +442,8 @@ private fun Actions(model: DetailModel) = BoxWithConstraints {
     var wording by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(wording) { if (wording != null) { delay(2000); wording = null } }
     Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-        PlayButton(if (model.resume != null) store.tr("Resume", "ادامه") else store.tr("Play", "پخش"), wide, !model.waitingToPlay) { model.play() }
+        val (verb, next) = model.playWords
+        PlayButton(verb, wide, next, !model.waitingToPlay) { model.play() }
         val ready = !model.changing && (!store.signedIn || model.membershipLoaded)
         ActionIcon(if (model.watchlist) R.drawable.ic_bookmark_fill else R.drawable.ic_bookmark, store.tr("Watchlist", "لیست تماشا"), model.watchlist, ready) { model.toggleWatchlist() }
         RateButton(model)
