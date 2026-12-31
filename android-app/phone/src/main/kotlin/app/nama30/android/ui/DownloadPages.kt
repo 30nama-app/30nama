@@ -35,6 +35,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.nama30.android.R
@@ -44,6 +45,7 @@ import app.nama30.android.core.readable
 import app.nama30.android.downloads.DownloadRecord
 import app.nama30.android.downloads.DownloadStatus
 import app.nama30.android.downloads.Downloads
+import app.nama30.android.home.EpisodeStills
 import app.nama30.android.player.Episode
 import app.nama30.android.player.Manifests
 import app.nama30.android.player.MediaSource
@@ -82,9 +84,10 @@ fun DownloadPicker(overlay: Overlay.DownloadPicker) {
             if (episodes.none { it.id == selected }) selected = (episodes.firstOrNull { it.id == overlay.episode } ?: episodes.firstOrNull())?.id.orEmpty()
             if (selected.isEmpty()) loading = false
             loaded++
+            episodes = EpisodeStills.named(episodes, EpisodeStills.load(overlay.post, episodes)) // the download keeps the name
         } catch (error: CancellationException) { throw error } catch (error: Exception) { loading = false; problem = error.readable }
     }
-    LaunchedEffect(episode, loaded) {
+    LaunchedEffect(episode?.id, loaded) {
         if (episode == null) return@LaunchedEffect
         loading = true
         choices = emptyList()
@@ -186,7 +189,7 @@ fun DownloadsPage() {
                         Artwork(record.post.poster, "", Modifier.size(56.dp, 84.dp).clip(RoundedCornerShape(7.dp)))
                         Column(Modifier.weight(1f), Arrangement.spacedBy(4.dp)) {
                             Text(record.post.title.value(store.fa), fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                            if (record.post.isSeries) Text("S${record.season} · E${record.episode}", fontSize = 12.sp)
+                            if (record.post.isSeries) Text("\u2066" + Episode.label(record.season, record.episode) + "\u2069" + record.title.value(store.fa).let { if (it.isEmpty()) "" else "  $it" }, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             Text(listOfNotNull(record.quality, if (record.available) size(listOf(record)) else null).joinToString(" · "), color = Theme.quiet, fontSize = 12.sp)
                             Text(status(record, store), color = if (record.available) Theme.green else Theme.quiet, fontSize = 12.sp)
                         }

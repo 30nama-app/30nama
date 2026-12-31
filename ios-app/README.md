@@ -39,7 +39,7 @@ This makes `dist/public/30nama-ios-unsigned.ipa`, with no signature and nothing 
 ## How it behaves
 
 - **Quality:** each title starts at the highest quality the account offers, or at the one chosen in Settings. Quality lists the rest.
-- **Players:** Apple's player is used where it can play the file, and VLC for MKV and similar files. AirPlay and Picture in Picture need Apple's player.
+- **Players:** Apple's player is used where it can play the file, and VLC for MKV and similar files. AirPlay needs Apple's player. When the app is left, the film goes on in a small window. For a file that plays in VLC this needs a stream of the same film.
 - **Downloads:** saved copies always play from the device. Protected streams cannot be saved.
 - **TV, Siri, sharing and AI:** see [ARCHITECTURE.md](ARCHITECTURE.md#tv-siri-sharing-and-ai). The share button is only in builds you sign with Xcode, not in the public file.
 - **Home:** see [Home, suggestions and awards](../ARCHITECTURE.md#home-suggestions-and-awards).

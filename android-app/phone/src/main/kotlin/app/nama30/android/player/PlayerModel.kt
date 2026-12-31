@@ -15,6 +15,7 @@ import app.nama30.android.core.Prefs
 import app.nama30.android.core.ProviderError
 import app.nama30.android.core.attempt
 import app.nama30.android.downloads.Downloads
+import app.nama30.android.home.SkipTimes
 import app.nama30.media.AudioGuard
 import app.nama30.media.Device
 import app.nama30.media.EngineKind
@@ -41,6 +42,9 @@ import kotlin.math.max
 class PlaybackRequest(val post: Post, val catalogue: PlaybackCatalogue, val index: Int, val position: Double, val offline: Boolean = false, val source: MediaSource? = null)
 
 /** Everything the player does: which source, which engine, what to try next, subtitles and watch reports. */
+/** Milliseconds from the start of the credits until the next episode starts. */
+const val NEXT_WAIT = 5000L
+
 class PlayerModel(private val context: Context, request: PlaybackRequest, private val store: AppStore) {
     val post = request.post
     val offline = request.offline
@@ -134,6 +138,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
     private var resumeAfterInterruption = false
     private var suspended = false
     private var ticks = 0
+    private var movedAt = 0L
     private val hdr = Device.hdr(context)
     private val guard = AudioGuard(context, onPause = { later -> resumeAfterInterruption = later && wantPlaying; setPlaying(false) },
         onResume = { if (resumeAfterInterruption) { resumeAfterInterruption = false; setPlaying(true) } })
@@ -156,11 +161,48 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         get() = selected?.let { current -> sources.filter { it.supported && it.mix != null && it.sameRendition(current) }.distinctBy { it.mix } }.orEmpty()
     private val baseOffsetKey get() = "subtitle-offset:${post.id}:${episode.id}"
     private val offsetKey get() = selected?.takeIf { it.direct }?.let { baseOffsetKey + ":file:" + it.downloadID.ifEmpty { it.name } } ?: baseOffsetKey
+    /** From `SkipTimes`, when 30nama has none for this episode. */
+    private var skipTimes: SkipTimes? = null
+
+    /** The end credits run and there is a next episode: its button shows by itself. `since` is set while it fills up. */
+    data class UpNext(val since: Long?)
+    var upNext by mutableStateOf<UpNext?>(null)
+        private set
+    /** A list is open or the time bar is held: nothing starts by itself then. */
+    var busy = false
+    private var creditsKept = false
+    /** 30nama's own time, else the one from outside when it fits this file, else the last seconds. True: a scene follows the credits. */
+    private val creditsStart: Pair<Double, Boolean>?
+        get() {
+            if (episode.credits > 0) return episode.credits to false
+            skipTimes?.credits?.let { if (it.start > duration * 0.6 && it.start < duration - 6) return it.start to (it.more || it.end > 0 && duration - it.end > 30) }
+            return if (duration > 120) duration - NEXT_WAIT / 1000.0 - 1 to false else null
+        }
+    private fun countNext() {
+        val credits = creditsStart
+        if (index + 1 >= episodes.size || credits == null || elapsed < credits.first) {
+            upNext = null
+            if (credits != null && elapsed < credits.first - 3) creditsKept = false
+            return
+        }
+        if (creditsKept) return
+        val counts = !credits.second && !busy && wantPlaying && !waiting && Prefs.autoplay
+        if (upNext == null || (upNext?.since != null) != counts) upNext = UpNext(if (counts) now() else null)
+        upNext?.since?.let { if (now() - it >= NEXT_WAIT) start(index + 1) }
+    }
+    fun watchCredits() { creditsKept = true; upNext = null }
+    fun restart() { if (!loading) { seek(0.0); setPlaying(true) } }
     val skip: Pair<String, Double>?
-        get() = when {
-            elapsed >= episode.introStart && elapsed < episode.introEnd - 1 -> store.tr("Skip Intro", "رد کردن مقدمه") to episode.introEnd
-            elapsed >= episode.recapStart && elapsed < episode.recapEnd - 1 -> store.tr("Skip Recap", "رد کردن خلاصه") to episode.recapEnd
-            else -> null
+        get() {
+            // What 30nama says about its own file comes first.
+            val intro = if (episode.introEnd > 0) episode.introStart to episode.introEnd else skipTimes?.intro
+            val recap = if (episode.recapEnd > 0) episode.recapStart to episode.recapEnd else skipTimes?.recap
+            fun inside(part: Pair<Double, Double>?) = part != null && elapsed >= part.first && elapsed < part.second - 1
+            return when {
+                inside(intro) -> store.tr("Skip Intro", "رد کردن مقدمه") to intro!!.second
+                inside(recap) -> store.tr("Skip Recap", "رد کردن خلاصه") to recap!!.second
+                else -> null
+            }
         }
 
     fun begin() {
@@ -172,6 +214,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         if (closed || wantPlaying == value) return
         wantPlaying = value
         paused = !value
+        movedAt = now()
         goal = null // pausing, and playing again, ends the wait
         if (loading || problem != null) return
         if (value) { guard.take(); engine.play(speed) } else { engine.pause(); report(final = true) }
@@ -194,9 +237,12 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         reopen(source, pendingPosition, kind)
     }
 
-    fun start(next: Int, position: Double = 0.0, refresh: Boolean = true) {
+    /** Without a position, another episode goes on where it was left, and the same one starts again. One left near its end starts again too: its credits would jump on to the next. */
+    fun start(next: Int, wantedPosition: Double? = null, refresh: Boolean = true) {
         if (next !in episodes.indices || closed) return
-        if (!loading) report(final = true)
+        // On to the next one during the credits: this one was seen.
+        if (!loading) report(final = true, at = duration.takeIf { next == index + 1 && it > 0 && creditsStart?.let { c -> elapsed >= c.first } == true })
+        val position = wantedPosition ?: if (next == index || (store.marks(post)(episodes[next])?.part ?: 0.0) > 0.9) 0.0 else store.place(post, episodes[next])
         listOf(loadTask, subtitleTask, checkTask, choicesTask).forEach { it?.cancel() }
         choicesTask = null
         val current = ++generation
@@ -217,6 +263,9 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         pendingPosition = position
         duration = 0.0
         ended = false
+        upNext = null
+        creditsKept = false
+        movedAt = now()
         wantPlaying = true
         paused = false
         track = SubtitleTrack()
@@ -224,6 +273,10 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         importedTrack = null
         importedSubtitleName = null
         skippedSegments.clear()
+        skipTimes = null
+        if (episode.introEnd <= 0 || episode.credits <= 0) episodes.let { all ->
+            scope.launch { SkipTimes.find(post, all, next)?.let { if (generation == current) skipTimes = it } }
+        }
         if (subtitle == "imported") subtitle = Prefs.subtitleLanguage
         offset = Prefs.offset(baseOffsetKey) ?: 0f
         val wanted = wanted
@@ -254,7 +307,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         }
     }
     private fun adopt(fresh: PlaybackCatalogue, at: Int) {
-        episodes = fresh.episodes
+        episodes = fresh.named(episodes).episodes
         index = at
         partial = fresh.partial
         fetched = fresh.fetched
@@ -499,6 +552,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         val value = max(0.0, if (duration > 0) to.coerceAtMost(duration) else to)
         if (ended) return start(index, value)
         elapsed = value
+        movedAt = now()
         if (goal != null) release()
         calm = now() + 4000
         goalNext = 20.0
@@ -524,6 +578,14 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         if (closed || loading || problem != null) return
         val engine = engine
         val current = selected
+        if (!ended && atEnd()) {
+            ended = true
+            report(final = true, at = duration.takeIf { it > 0 })
+            if (Prefs.autoplay && index + 1 < episodes.size) start(index + 1)
+            else { paused = true; wantPlaying = false; engine.pause() }
+            return
+        }
+        if (ended) return
         if (engine.failure) {
             pendingPosition = elapsed
             loading = true
@@ -534,7 +596,7 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         }
         // Publish only real changes, so the page is not redrawn four times a second.
         val time = engine.time
-        if (abs(elapsed - time) >= 0.05) elapsed = time
+        if (abs(elapsed - time) >= 0.05) { elapsed = time; movedAt = now() }
         duration = engine.duration
         actualHeight = engine.height
         actualWidth = engine.width
@@ -556,13 +618,11 @@ class PlayerModel(private val context: Context, request: PlaybackRequest, privat
         subtitleText = track.textAt(elapsed - offset)
         if (Prefs.autoSkip && engine.playing) skip?.let { if (skippedSegments.add(it.second)) seek(it.second) }
         if (now() - lastReport >= 10_000 && !paused) report(final = false)
-        if (!ended && (engine.ended || duration > 0 && elapsed >= duration - 0.5)) {
-            ended = true
-            report(final = true)
-            if (Prefs.autoplay && index + 1 < episodes.size) start(index + 1)
-            else { paused = true; wantPlaying = false; engine.pause() }
-        }
+        countNext()
     }
+    /** The end, also when the file or stream stops a few seconds before the length it gave, or breaks off there. */
+    private fun atEnd(): Boolean = engine.ended || duration > 0 && elapsed >= duration - 5 &&
+        (elapsed >= duration - 0.5 || engine.failure || wantPlaying && goal == null && now() - movedAt > 2500)
     fun report(final: Boolean, at: Double? = null) {
         if (loading || problem != null || engine.duration <= 0) return
         lastReport = now()

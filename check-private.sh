@@ -2,9 +2,10 @@
 # Look for the owner's personal values in everything that could become public:
 # the files git would add, every old commit, and the built files in release/.
 # The values come from private/ and this Mac, and are never printed. It ends with an error when one is found.
+# With a folder as argument only that folder is checked, and for any kind of key. The car site uses this before an upload.
 set -euo pipefail
 cd "$(dirname "$0")"
-exec python3 -I - <<'PY'
+exec python3 -I - "$@" <<'PY'
 import getpass, gzip, io, os, re, subprocess, sys, zipfile
 
 def run(*command):
@@ -48,10 +49,26 @@ def unpack(name, data):
             size = int(data[at + 48:at + 58]); part = data[at + 60:at + 60 + size]; at += 60 + size + size % 2
             if part[:2] == b'\x1f\x8b': look(name, gzip.decompress(part))
 
+secret = re.compile(r'(^|/)private/|\.(jks|keystore|p12|pwd|pem|cer|key|mobileprovision|ipa|wgt|ipk|apk|aab)$|(^|/)(Local\.xcconfig|tv\.env|local\.properties|tmdb-token\.js|dev-session\.js)$')
+if len(sys.argv) > 1:
+    if not own: sys.exit('private/never-publish.txt is missing. Nothing may be uploaded without it.')
+    # Google, GitHub, Amazon and Slack keys, and signed passes such as the ones of TMDB
+    keys = re.compile(rb'AIza[0-9A-Za-z_-]{35}|gh[pousr]_[0-9A-Za-z]{36}|github_pat_[0-9A-Za-z_]{40}|AKIA[0-9A-Z]{16}|xox[abp]-[0-9A-Za-z-]{20}|eyJ[0-9A-Za-z_-]{10,}\.eyJ[0-9A-Za-z_-]{10,}')
+    count = 0
+    for folder, _, names in os.walk(sys.argv[1]):
+        for name in names:
+            path = os.path.join(folder, name); short = os.path.relpath(path, sys.argv[1]); data = open(path, 'rb').read(); count += 1
+            if secret.search(short) or name.startswith('.'): found.append(f'{short} must not be there')
+            look(short, short.encode()); unpack(short, data)
+            if keys.search(data): found.append(f'{short} (a key of some service)')
+    if not count: sys.exit('The folder is empty. Nothing was checked.')
+    print(f'Checked {count} files')
+    if found: print('FOUND something personal. Do not publish.', *sorted(set(found)), sep='\n  '); sys.exit(1)
+    print('Clean: nothing personal found.'); sys.exit()
+
 # 1. Files that git has or would add
 files = sorted({f.decode() for f in run('git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split(b'\0') if f})
 if not files: sys.exit('Git shows no files. Nothing was checked.')
-secret = re.compile(r'(^|/)private/|\.(jks|keystore|p12|pwd|pem|cer|key|mobileprovision|ipa|wgt|ipk|apk|aab)$|(^|/)(Local\.xcconfig|tv\.env|local\.properties|tmdb-token\.js|dev-session\.js)$')
 for path in files:
     if secret.search(path): found.append(f'{path} must stay out of git')
     look(path, path.encode())

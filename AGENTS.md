@@ -16,6 +16,7 @@ Read the files in the last column before you change an app.
 | Samsung TV (Tizen) | `tizen-app/`, plain JavaScript | `./package.sh` | [tizen-app/README.md](tizen-app/README.md), [ARCHITECTURE.md](ARCHITECTURE.md#tv-app) |
 | Android phone and tablet | `android-app/phone/`, Kotlin | `./gradlew :phone:assembleDebug` in `android-app/` | [android-app/README.md](android-app/README.md) |
 | Android TV | `android-app/tv/` for the player and remote, `tizen-app/` for the screens | `./gradlew :tv:assembleDebug` in `android-app/` | [ARCHITECTURE.md](ARCHITECTURE.md#android-apps) |
+| Car browser site | `car-app/` for the touch controls and the site's rules, `tizen-app/` for the screens | `./car-app/build.sh` | [car-app/README.md](car-app/README.md) |
 | LG TV (webOS) | `lg-app/` for the player, remote and helper, `tizen-app/` for the screens | `./lg-app/build.sh` | [lg-app/README.md](lg-app/README.md) |
 
 A new feature usually belongs in all five: once in `ios-app/`, once in `android-app/phone/`, and once in `tizen-app/` for all TVs.
@@ -47,6 +48,7 @@ A new feature usually belongs in all five: once in `ios-app/`, once in `android-
 - Android TV shows the screens in `tizen-app/`. A change there needs a new Android TV build, and new Samsung calls need a stand-in in `android-app/tv/src/main/assets/host/before.js`. `door.js` beside it runs `tizen-app/service/phone.js`.
 - LG shows the same screens. It needs a new LG build, and new Samsung calls need a stand-in in `lg-app/host/before.js`. It runs in Chromium 68, older than Samsung's, so avoid newer JavaScript and CSS.
 - The Android phone app is a copy of the iPhone app. Make the same change in both. The TV remote and the sync are in `tv/`, AI is in `ask/`. It has no Siri.
+- The car site is public. Never put a key, a login or a personal value in it. A new outside server must be added to the list in `car-app/build.sh`, or the browser refuses it. Upload only with `car-app/deploy.sh`, which checks first.
 - After changing `install-iphone.sh`, make the same change in `install-iphone.ps1`.
 
 ## Sending a change

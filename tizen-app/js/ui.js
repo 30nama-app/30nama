@@ -149,10 +149,13 @@
     cell.appendChild(c); cell.appendChild(c._mq); cell.card = c; c._cell = cell; return cell;
   };
   // episode tiles (typographic; the API has no stills, pictures and missing names are layered in by epPics)
+  // "Season 3 - Episode 5" is not a name; without it the real one from outside shows
+  var NONAME = /^\s*((season|فصل)\s*[0-9۰-۹]+\s*[-–·:,]?\s*)?(episode|قسمت)\s*[0-9۰-۹]+\s*$/i;
   ui.epName = function (it) {
     var i = (it && it.info) || {}, t = i.title || i.name || (it && it.title);
-    if (t && typeof t === 'object') t = (N.lang === 'fa' && t.local) ? t.local : (t.english || t.local);
-    return t ? String(t) : '';
+    if (t && typeof t === 'object') { var fa = NONAME.test(t.local) ? '' : t.local, en = NONAME.test(t.english) ? '' : t.english; t = (N.lang === 'fa' && fa) ? fa : (en || fa); }
+    if (NONAME.test(t)) t = '';
+    return t ? String(t) : (it && it._name) || '';
   };
   // episode numbers may be combined ("11,12"): order by the leading number, show "11–12"
   ui.epNum = function (v) { var n = parseInt(String(v === undefined || v === null ? '' : v), 10); return isNaN(n) ? 0 : n; };
@@ -164,17 +167,37 @@
     var ai = (a && a.info) || {}, bi = (b && b.info) || {};
     return (ui.epNum(ai.season) - ui.epNum(bi.season)) || (ui.epNum(ai.episode) - ui.epNum(bi.episode));
   };
+  // The name is what is read first. The number is small above it, and leads only where nobody knows a name.
+  // o.seen: what N.progress.look says of this episode
   ui.epTile = function (it, idx, o) {
     o = o || {}; var i = it.info || {}, n = ui.epLabel(i.episode, idx + 1), e = el('div', 'ep f');
-    e._en = ui.epNum(i.episode) || idx + 1;
-    e.appendChild(el('div', 'en tab' + (n.length > 3 ? ' sm' : ''), 'E' + (/^\d$/.test(n) ? '0' + n : n)));
+    e._en = ui.epNum(i.episode) || idx + 1; e._it = it;
+    e.appendChild(el('div', 'en tab', '\u2066E' + n + '\u2069'));
     var nm = ui.epName(it), et = ui.mq(nm || (N.t('episode') + ' ' + n), 'et mqv');
-    e.appendChild(et); e._et = e._mq = et; e._etDef = !nm;
+    e.appendChild(et); e._et = e._mq = et; e._etDef = !nm; e.classList.toggle('noname', !nm);
     var dur = Number(i.duration || i.time || 0);
-    if (o.watched) { var ck = ui.icon('check', 'chk'); e.appendChild(ck); }
-    else if (dur) { if (dur > 600) dur = dur / 60; e.appendChild(el('div', 'ed tab', Math.round(dur) + ' ' + N.t('min'))); }
-    if (o.progress > 0) { var pb = el('div', 'ep-p'), pi = el('i'); pi.style.transform = 'scaleX(' + Math.min(1, o.progress) + ')'; pb.appendChild(pi); e.appendChild(pb); }
+    if (dur) { if (dur > 600) dur = dur / 60; e.appendChild(el('div', 'ed tab', Math.round(dur) + ' ' + N.t('min'))); }
+    ui.epSeen(e, o.seen);
     return e;
+  };
+  // a tick and a dimmer picture for a watched episode, a thin bar for one that was left in the middle
+  ui.epSeen = function (e, r) {
+    var part = N.progress.part(r), done = !!(r && r.done);
+    [e._ck, e._pb].forEach(function (x) { if (x) e.removeChild(x); }); e._ck = e._pb = null;
+    e.classList.toggle('done', done && !part); e.classList.toggle('ticked', done);
+    if (done) { e._ck = ui.icon('check', 'chk'); e.appendChild(e._ck); }
+    if (part > 0) { var pi = el('i'); pi.style.transform = 'scaleX(' + Math.max(0.03, part).toFixed(3) + ')'; e._pb = el('div', 'ep-p'); e._pb.appendChild(pi); e.appendChild(e._pb); }
+  };
+  // "10 episodes · 3 watched"
+  ui.epCount = function (items, look) {
+    var n = items.filter(function (it) { var r = look(it); return r && r.done; }).length;
+    return items.length + ' ' + N.t('episodes') + (n ? '  ·  ' + (n === items.length ? N.t('allWatched') : n + ' ' + N.t('nWatched')) : '');
+  };
+  // OK held on an episode
+  ui.epMenu = function (post, it, idx, then) {
+    var r = N.progress.look(post.id)(it), on = !(r && r.done), i = it.info || {};
+    N.choose({ title: ui.epName(it) || N.t('episode') + ' ' + ui.epLabel(i.episode, idx + 1), body: '\u2066S' + (i.season || 1) + ' · E' + ui.epLabel(i.episode, idx + 1) + '\u2069',
+      items: [[N.t(on ? 'epWatched' : 'epNotWatched'), function () { N.progress.setEpisode(post.id, it, on); then(); }, on ? 'check' : 'x']] });
   };
   // A picture for each epTile of one season of `post`, and the name where 30nama has none: from TMDB when it is connected, else from Cinemeta.
   ui.epPics = function (post, season, tiles) {
@@ -182,14 +205,14 @@
     function put(m, url) {
       tiles.forEach(function (t) {
         var x = m[t._en]; if (!x) return;
-        if (x.n && t._etDef) { t._etDef = false; ui.mqText(t._et, x.n); }
+        if (x.n && t._etDef) { t._etDef = false; t._it._name = x.n; t.classList.remove('noname'); ui.mqText(t._et, x.n); } // also for the player
         if (x.s && !t._src) t._src = url ? url(x.s) : x.s;
       });
       ui.epNear(tiles);
     }
     (N.tmdb.enabled() ? N.tmdb.episodes(post, season) : Promise.resolve({})).then(function (m) {
       put(m, function (s) { return N.tmdb.img(s, 'w300'); });
-      if (tiles.some(function (t) { return !t._src; })) N.discover.episodes(post, season, tiles.length).then(function (m) { put(m); });
+      if (tiles.some(function (t) { return !t._src || t._etDef; })) N.discover.episodes(post, season, tiles.length).then(function (m) { put(m); });
     });
   };
   // loads the pictures around tile `at` only: a season can have hundreds

@@ -5,6 +5,7 @@ struct PlayerView: View {
     @EnvironmentObject private var store: AppStore
     private let onClose: () -> Void
     @State private var closing = false
+    @State private var away = false
     @Environment(\.scenePhase) private var phase
     @StateObject private var model: PlayerModel
     @StateObject private var pip = PiPState()
@@ -64,11 +65,9 @@ struct PlayerView: View {
             ZStack {
                 Color.black.ignoresSafeArea()
                 Group {
-                    if model.engineKind == .native {
-                        VideoView(player: model.nativeEngine.player, pip: pip)
-                    } else {
-                        VLCVideoView(engine: model.vlcEngine)
-                    }
+                    // Always there: behind VLC it holds the stream for the small window.
+                    VideoView(player: model.nativeEngine.player, pip: pip)
+                    if model.engineKind == .vlc || model.behind != nil { VLCVideoView(engine: model.vlcEngine) }
                 }.ignoresSafeArea().allowsHitTesting(false)
                 Color.clear.contentShape(Rectangle()).onTapGesture {
                     chrome.toggle()
@@ -80,7 +79,7 @@ struct PlayerView: View {
                         .foregroundStyle(color.opacity(subtitleBrightness))
                         .multilineTextAlignment(.center)
                         .padding(.horizontal, 10).padding(.vertical, 5).background(.black.opacity(0.60), in: RoundedRectangle(cornerRadius: 4))
-                        .padding(.bottom, chrome ? min(geometry.size.height * 0.28, 150) : 32)
+                        .padding(.bottom, chrome ? min(geometry.size.height * 0.28, 150) : offers ? 92 : 32)
                         .frame(maxHeight: .infinity, alignment: .bottom)
                         .allowsHitTesting(false)
                 }
@@ -89,6 +88,12 @@ struct PlayerView: View {
                         .ignoresSafeArea() // as wide as the picture, also beside the camera
                         .allowsHitTesting(false)
                     controls
+                } else if offers {
+                    // Skip and Next show by themselves, also without the rest of the controls.
+                    HStack(alignment: .bottom) { skipButton; Spacer(); nextButton }
+                        .padding(.horizontal, 24).padding(.bottom, 20)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .transition(.opacity)
                 }
                 if model.loading || model.waiting {
                     ProgressView().scaleEffect(1.4).tint(.white)
@@ -145,7 +150,12 @@ struct PlayerView: View {
         }
         .statusBarHidden(!controlsVisible)
         .persistentSystemOverlays(controlsVisible ? .automatic : .hidden)
-        .task { model.begin() }
+        .task {
+            pip.onStart = { [weak model] in model?.smallStarted() }
+            pip.onStop = { [weak model] in model?.smallEnded() }
+            model.begin()
+        }
+        .onChange(of: panel != nil || scrubbing) { _, busy in model.busy = busy }
         .task(id: HideClock(token: hideToken, running: canHide)) {
             // Starts again whenever playback resumes, loading ends, a panel closes or a control is used.
             guard canHide else { return }
@@ -153,8 +163,12 @@ struct PlayerView: View {
             withAnimation(.easeOut(duration: 0.25)) { chrome = false }
         }
         .onChange(of: phase) { _, phase in 
-            if phase == .background { model.enteredBackground() }
+            if phase == .background { away = true; model.enteredBackground() }
             else if phase == .inactive { model.report(final: true) }
+            else {
+                if away { away = false; pip.close() } // iOS leaves the small window open beside the app
+                model.enteredForeground()
+            }
          }
         .onChange(of: panel?.id) { _, id in if id == Panel.quality.rawValue { model.loadStreamChoices() } }
         .onDisappear { model.close() }
@@ -173,13 +187,16 @@ struct PlayerView: View {
                 Color.clear.frame(width: 48, height: 48).allowsHitTesting(false)
                 VStack(alignment: .leading) {
                     Text(model.post.title.value(store.fa)).font(.headline).lineLimit(1)
-                    if model.post.isSeries { Text(model.episode.episodeLabel).font(.caption).environment(\.layoutDirection, .leftToRight) }
+                    if model.post.isSeries { 
+                        let name = model.episode.title.value(store.fa)
+                        Text("\u{2066}" + model.episode.episodeLabel + "\u{2069}" + (name.isEmpty ? "" : "  " + name)).font(.caption).lineLimit(1)
+                    }
                     if model.offline || model.playingDownload { Text(store.tr("Downloaded", "دانلود شده")).font(.caption).foregroundStyle(.secondary) }
                 }
                 Spacer()
                 if TVLink.shared.connected && model.problem == nil { icon("tv", store.tr("Play on TV", "پخش در تلویزیون")) { moveToTV() }.disabled(moving) }
+                if pip.possible { icon("pip.enter", store.tr("Picture in Picture", "تصویر در تصویر")) { pip.toggle() } }
                 if model.engineKind == .native {
-                    if pip.possible { icon("pip.enter", "Picture in Picture") { pip.toggle() } }
                     RoutePicker().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
                 }
             }
@@ -197,18 +214,14 @@ struct PlayerView: View {
             }
             Spacer(minLength: 4)
             HStack {
-                if let skip = model.skip { Button(skip.0) { model.seek(skip.1) }.buttonStyle(.borderedProminent) }
+                skipButton
                 if !model.playingDownload, !model.loading, ahead >= 1 {
                     // How much is downloaded ahead of the picture, as on the TV.
                     Label(time(ahead) + " " + store.tr("ready", "آماده") + megabytes, systemImage: "arrow.down.circle")
                         .font(.caption.weight(.medium)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 }
                 Spacer()
-                if model.index + 1 < model.episodes.count {
-                    Button(model.episode.credits > 0 && model.elapsed >= model.episode.credits ? store.tr("Up Next", "قسمت بعد") : store.tr("Next Episode", "قسمت بعد")) {
-                        model.start(model.index + 1)
-                    }.buttonStyle(.bordered)
-                }
+                nextButton
             }
             HStack {
                 Text(time(scrub ?? model.elapsed)).monospacedDigit()
@@ -237,6 +250,10 @@ struct PlayerView: View {
             }.font(.caption).environment(\.layoutDirection, .leftToRight)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 16) {
+                    HStack(spacing: 6) {
+                        if model.index > 0 { small("backward.end", store.tr("Previous Episode", "قسمت قبل")) { model.start(model.index - 1) } }
+                        small("arrow.counterclockwise", store.tr("From the Beginning", "از اول")) { model.restart() }
+                    }
                     toolbar(.quality, icon: "4k.tv", label: model.actualHeight > 0 ? "\(model.actualHeight)p" : store.tr("Quality", "کیفیت"))
                     toolbar(.subtitles, icon: "captions.bubble", label: store.tr("Subtitles", "زیرنویس"))
                     toolbar(.audio, icon: "waveform", label: store.tr("Audio", "صدا"))
@@ -249,6 +266,26 @@ struct PlayerView: View {
         }
         .padding([.horizontal, .top], 16).padding(.bottom, 8)
         .ignoresSafeArea(.container, edges: .bottom)
+    }
+    private var offers: Bool { model.problem == nil && !model.loading && (model.skip != nil || model.upNext != nil) }
+    @ViewBuilder private var skipButton: some View {
+        if let skip = model.skip { Button(skip.0) { model.seek(skip.1) }.buttonStyle(.borderedProminent) }
+    }
+    @ViewBuilder private var nextButton: some View {
+        if model.index + 1 < model.episodes.count {
+            HStack(spacing: 14) {
+                if model.upNext?.since != nil {
+                    Button { model.watchCredits() } label: { Text(store.tr("Watch Credits", "تماشای تیتراژ")).font(.subheadline.weight(.medium)).frame(minHeight: 44).contentShape(Rectangle()) }
+                        .buttonStyle(.plain)
+                }
+                NextButton(title: store.tr("Next Episode", "قسمت بعد"), since: model.upNext?.since, trailing: store.fa) { model.start(model.index + 1) }
+            }
+        }
+    }
+    /// A quiet control under the time bar: only its picture.
+    private func small(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
+        Button { action(); hideToken = UUID() } label: { Image(systemName: name).font(.system(size: 17, weight: .medium)).frame(width: 40, height: 44).contentShape(Rectangle()) }
+            .buttonStyle(.plain).accessibilityLabel(label).disabled(model.loading)
     }
     private func icon(_ name: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button { action(); hideToken = UUID() } label: { Image(systemName: name).font(.title2).frame(width: 44, height: 44).contentShape(Rectangle()) }
@@ -324,14 +361,22 @@ struct PlayerView: View {
                 }
             }
         case .episodes:
+            let mark = store.marks(model.post)
+            ScrollViewReader { list in
             List(Array(model.episodes.enumerated()), id: \.offset) { index, episode in
                 Button { model.start(index); self.panel = nil } label: {
                     HStack {
-                        EpisodeLabel(episode: episode, still: stills[index]).foregroundStyle(.primary)
+                        EpisodeLabel(episode: episode, still: stills[index], mark: mark(episode),
+                                     here: model.index == index ? store.tr("Now playing", "در حال پخش") : nil).foregroundStyle(.primary)
                         Spacer()
-                        if model.index == index { Image(systemName: "checkmark") }
+                        if model.index == index { Image(systemName: "play.fill").foregroundStyle(Theme.red).accessibilityHidden(true) }
                     }
-                }
+                }.tint(.white) // a button in a list is red all over
+                .listRowBackground(model.index == index ? Theme.red.opacity(0.14) : nil)
+            }
+            // Opens where the viewer is, with the ones before and after it around.
+            .onAppear { list.scrollTo(model.index, anchor: .center) }
+            .task { try? await Task.sleep(for: .milliseconds(60)); list.scrollTo(model.index, anchor: .center) }
             }.task { stills = await EpisodeStills.load(model.post, model.episodes) }
         case .subtitles:
             Form {
@@ -401,5 +446,40 @@ struct PlayerView: View {
         guard seconds.isFinite else { return "0:00" }
         let s = max(0, Int(seconds))
         return s >= 3600 ? String(format: "%d:%02d:%02d", s/3600, s/60%60, s%60) : String(format: "%d:%02d", s/60, s%60)
+    }
+}
+
+/// Next Episode. During the end credits it fills up with colour, and when it is full the next episode starts.
+private struct NextButton: View {
+    let title: String
+    let since: Date?
+    let trailing: Bool
+    let action: () -> Void
+    @State private var filled = 0.0
+    var body: some View {
+        Button(action: action) {
+            Label(title, systemImage: "forward.end.fill")
+                .font(.system(size: 18.7, weight: .semibold)).lineLimit(1) // a tenth larger than the usual button
+                .padding(.horizontal, 18).frame(minHeight: 48)
+                .background {
+                    ZStack {
+                        Color.black.opacity(0.45)
+                        Color.white.opacity(0.2)
+                        Theme.red.scaleEffect(x: filled, anchor: trailing ? .trailing : .leading)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .task(id: since) {
+            var still = Transaction(); still.disablesAnimations = true
+            // Also when it appears halfway, because the controls came or went.
+            let gone = since.map { min(1, Date().timeIntervalSince($0) / PlayerModel.nextWait) } ?? 0
+            withTransaction(still) { filled = gone }
+            guard since != nil else { return }
+            try? await Task.sleep(for: .milliseconds(20))
+            guard !Task.isCancelled else { return }
+            withAnimation(.linear(duration: PlayerModel.nextWait * (1 - gone))) { filled = 1 }
+        }
     }
 }

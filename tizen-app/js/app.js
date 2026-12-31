@@ -48,7 +48,7 @@
     br.onfocus2 = function () { rail.pill.style.opacity = '0'; };
     br.onnav = function (dir) { if (dir === 'down') return rail.items[0]; if (dir !== 'up' && N.ui.step(dir) > 0) rail.close(true); return true; };
     rail.pill = el('div', 'rail-pill'); r.appendChild(rail.pill);
-    RAIL.filter(function (m) { return m[0] === 'profile' ? N.isLoggedIn() : m[0] !== 'phone' || N.phone.can(); }).forEach(function (m, i) {
+    RAIL.filter(function (m) { return m[0] === 'aiRail' && N.config.without.indexOf('ai') >= 0 ? false : m[0] === 'profile' ? N.isLoggedIn() : m[0] !== 'phone' || N.phone.can(); }).forEach(function (m, i) {
       var who = m[0] === 'profile';
       var b = el('button', 'ri'); b._key = m[0]; b._y = yOf(i); b.style.top = b._y + 'px';
       b.appendChild(who ? N.ui.avatar(N.profiles.current()) : N.ui.icon(m[1]));
@@ -289,8 +289,9 @@
   // pins layout to 1920 CSS px (UHD panels render it via devicePixelRatio), so s is 1 there.
   function fit() {
     var s = Math.min(window.innerWidth / 1920, window.innerHeight / 1080), r = document.documentElement;
-    if (Math.abs(s - 1) < 0.01) { r.style.transform = ''; return; }
-    r.style.transform = 'scale(' + s + ')'; r.style.transformOrigin = '0 0';
+    if (Math.abs(s - 1) < 0.01 && window.innerWidth < 1940 && window.innerHeight < 1100) { r.style.transform = ''; return; }
+    // in the middle of a window with another shape
+    r.style.transform = 'translate(' + Math.round((window.innerWidth - 1920 * s) / 2) + 'px,' + Math.round((window.innerHeight - 1080 * s) / 2) + 'px) scale(' + s + ')'; r.style.transformOrigin = '0 0';
   }
   window.addEventListener('resize', fit);
 

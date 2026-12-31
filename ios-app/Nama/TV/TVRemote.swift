@@ -200,7 +200,7 @@ struct TVRemoteView: View {
             }
             guard let index else { throw ProviderError.noPlaybackSources }
             // A film that never opened on the TV has no second there; then this device's own place counts.
-            let time = film.duration > 0 ? (tv.state ?? state).time(at: Date()) : store.resume(post.id)?.time ?? 0
+            let time = film.duration > 0 ? (tv.state ?? state).time(at: Date()) : store.place(post, catalogue.episodes[index])
             try? await tv.send(["do": "stop"])
             here = PlaybackRequest(post: post, catalogue: catalogue, index: index, position: time)
         }

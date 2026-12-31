@@ -67,10 +67,12 @@ protocol MediaEngine: AnyObject {
 @MainActor
 final class NativeEngine: ObservableObject, MediaEngine {
     let player = AVPlayer()
-    var time: Double { finite(player.currentTime().seconds) }
+    /// While it jumps, the place it jumps to.
+    var time: Double { target ?? finite(player.currentTime().seconds) }
+    private var target: Double?
     var duration: Double { finite(player.currentItem?.duration.seconds ?? 0) }
     var buffering: Bool { player.timeControlStatus == .waitingToPlayAtSpecifiedRate }
-    var playing: Bool { player.rate != 0 }
+    var playing: Bool { player.rate != 0 || switching }
     var actualHeight: Int { Int(player.currentItem?.presentationSize.height ?? 0) }
     private var audioGroup: AVMediaSelectionGroup?
     private var subtitleGroup: AVMediaSelectionGroup?
@@ -90,12 +92,22 @@ final class NativeEngine: ObservableObject, MediaEngine {
     private var external: NSKeyValueObservation?
     private var switching = false
     var failure: Bool { !switching && (player.currentItem?.status == .failed || player.status == .failed) }
-    var ended: Bool { duration > 0 && time >= duration - 0.5 }
+    var ended: Bool { finished || duration > 0 && time >= duration - 0.5 }
+    /// The player says so itself: a stream can stop a little before the length it gave.
+    private var finished = false
+    private var finish: NSObjectProtocol?
+    /// While the small window shows, an episode stays until the next one is ready: without one iOS closes the window.
+    var keep = false
 
+    deinit { if let finish { NotificationCenter.default.removeObserver(finish) } }
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
         player.allowsExternalPlayback = true
         player.preventsDisplaySleepDuringVideoPlayback = true
+        finish = NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated { if let self, let item, item === self.player.currentItem { self.finished = true } }
+        }
         external = player.observe(\.isExternalPlaybackActive, options: [.new]) { [weak self] _, _ in
             Task { @MainActor in await self?.openDirectly() }
         }
@@ -117,7 +129,10 @@ final class NativeEngine: ObservableObject, MediaEngine {
         loadID = UUID()
         self.source = source
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        player.isMuted = false
+        player.allowsExternalPlayback = true
+        target = nil
+        if !keep { player.replaceCurrentItem(with: nil) }
         if ahead?.status.bad == true { ReadAhead.misses += 1 }
         ahead?.stop(); ahead = nil
         let airplay = AVAudioSession.sharedInstance().currentRoute.outputs.contains { $0.portType == .airPlay }
@@ -141,7 +156,8 @@ final class NativeEngine: ObservableObject, MediaEngine {
         let asset = AVURLAsset(url: url)
         if let limit {
             // Nothing else stops a load that never answers.
-            Task { try? await Task.sleep(for: .seconds(limit)); if loadID == id, player.currentItem == nil { asset.cancelLoading() } }
+            let old = player.currentItem
+            Task { try? await Task.sleep(for: .seconds(limit)); if loadID == id, player.currentItem === old { asset.cancelLoading() } }
         }
         guard try await asset.load(.isPlayable), loadID == id, !Task.isCancelled else { throw ProviderError.unavailable }
         let item = AVPlayerItem(asset: asset)
@@ -156,6 +172,7 @@ final class NativeEngine: ObservableObject, MediaEngine {
         }
         item.preferredForwardBufferDuration = ahead == nil ? 60 : own
         jumped = Date()
+        finished = false
         player.replaceCurrentItem(with: item)
         let a = try? await asset.loadMediaSelectionGroup(for: .audible)
         let s = try? await asset.loadMediaSelectionGroup(for: .legible)
@@ -191,7 +208,10 @@ final class NativeEngine: ObservableObject, MediaEngine {
     func seek(_ seconds: Double) async {
         let target = max(0, duration > 0 ? min(duration, seconds) : seconds)
         jumped = Date()
+        finished = false
+        self.target = target
         await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if self.target == target { self.target = nil }
     }
     func readAhead(waiting: Bool) -> Ready {
         guard let item = player.currentItem else { return Ready() }
@@ -218,10 +238,53 @@ final class NativeEngine: ObservableObject, MediaEngine {
         loadID = UUID()
         request = UUID()
         player.pause()
-        player.replaceCurrentItem(with: nil)
+        target = nil
+        if !keep { finished = false; player.replaceCurrentItem(with: nil) }
         ahead?.stop(); ahead = nil
         source = nil
     }
+
+    // Behind VLC, which iOS cannot show in the small window. A light stream of the same film stands ready here, without sound
+    // and nearly still. It has to run a little: iOS opens the window by itself only for a player that plays.
+
+    private static let still: Float = 0.01
+    func stand(_ url: URL, at position: Double) async -> Bool {
+        let id = UUID()
+        request = id; loadID = id
+        player.pause()
+        player.isMuted = true
+        player.allowsExternalPlayback = false
+        let item = AVPlayerItem(url: url)
+        item.preferredMaximumResolution = CGSize(width: 1280, height: 720)
+        item.preferredForwardBufferDuration = 5
+        audio = []; subtitles = []; audioGroup = nil; subtitleGroup = nil; audioOptions = [:]; subtitleOptions = [:]
+        finished = false; target = nil
+        player.replaceCurrentItem(with: item)
+        for _ in 0..<100 where item.status == .unknown {
+            try? await Task.sleep(for: .milliseconds(200))
+            guard loadID == id else { return false }
+        }
+        guard item.status == .readyToPlay else { player.replaceCurrentItem(with: nil); return false }
+        await follow(position)
+        return loadID == id
+    }
+    var standing: Bool { player.currentItem?.status == .readyToPlay }
+    func follow(_ position: Double) async {
+        let near = CMTime(seconds: 6, preferredTimescale: 600)
+        await player.seek(to: CMTime(seconds: position, preferredTimescale: 600), toleranceBefore: near, toleranceAfter: near)
+    }
+    func breathe(_ value: Bool) {
+        let rate = value ? Self.still : 0
+        if player.rate != rate { player.rate = rate }
+    }
+    /// The window opens: this one plays from here on.
+    func takeOver(at position: Double, speed: Float) {
+        player.isMuted = false
+        player.currentItem?.preferredForwardBufferDuration = 0
+        play(speed: speed)
+        Task { await seek(position) }
+    }
+    func standBack() { player.isMuted = true; player.currentItem?.preferredForwardBufferDuration = 5; breathe(true) }
 }
 
 final class VideoSurface: UIView {
@@ -248,6 +311,7 @@ final class PiPState: NSObject, ObservableObject, AVPictureInPictureControllerDe
     private var controller: AVPictureInPictureController?
     private var observation: NSKeyValueObservation?
     @Published var possible = false
+    var onStart: () -> Void = {}, onStop: () -> Void = {}
     func attach(_ layer: AVPlayerLayer) {
         guard AVPictureInPictureController.isPictureInPictureSupported(),
               let controller = AVPictureInPictureController(playerLayer: layer) else { return }
@@ -257,6 +321,20 @@ final class PiPState: NSObject, ObservableObject, AVPictureInPictureControllerDe
         observation = controller.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { [weak self] value, _ in
             let possible = value.isPictureInPicturePossible
             Task { @MainActor in self?.possible = possible }
+        }
+    }
+    func pictureInPictureControllerWillStartPictureInPicture(_ controller: AVPictureInPictureController) { onStart() }
+    func pictureInPictureControllerDidStopPictureInPicture(_ controller: AVPictureInPictureController) { onStop() }
+    func pictureInPictureController(_ controller: AVPictureInPictureController, failedToStartPictureInPictureWithError error: Error) { onStop() }
+    /// The player is still open behind the window, so there is nothing to bring back.
+    func pictureInPictureController(_ controller: AVPictureInPictureController, restoreUserInterfaceForPictureInPictureStopWithCompletionHandler done: @escaping (Bool) -> Void) { done(true) }
+    /// The app is in front again: the film goes back to its full size.
+    func close() {
+        guard let controller, controller.isPictureInPictureActive else { return }
+        controller.stopPictureInPicture()
+        Task {
+            try? await Task.sleep(for: .milliseconds(700)) // asked too early, iOS ignores it
+            if controller.isPictureInPictureActive, UIApplication.shared.applicationState == .active { controller.stopPictureInPicture() }
         }
     }
     func toggle() {

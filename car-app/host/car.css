@@ -1,0 +1,40 @@
+/* Touch controls for a car's browser, on top of the TV app's own styles. Sizes are in the TV's 1920x1080 picture. */
+html{touch-action:none;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent;cursor:default}
+body{touch-action:none}
+img{-webkit-user-drag:none}
+.car-off{position:absolute}
+.f,.ri,button{cursor:pointer}
+
+#car-back{position:fixed;left:20px;bottom:44px;width:80px;height:80px;z-index:70;border-radius:50%;background:rgba(32,36,47,.92);display:flex;align-items:center;justify-content:center;color:var(--text-1)}
+html[dir=rtl] #car-back{left:auto;right:20px}
+html[dir=rtl] #car-back .ico{transform:scaleX(-1)}
+#car-back .ico{font-size:40px}
+#car-back.hide{display:none}
+#car-back:active,#car-bar button:active{background:#fff;color:var(--focus-ink)}
+
+/* the player */
+html.car-play{background:#000}
+#pglyph,#osd-hint{display:none}
+#car-bar{position:absolute;left:0;top:0;width:1920px;height:1080px;z-index:5;pointer-events:none;opacity:0;visibility:hidden;transition:opacity 200ms var(--e-out);direction:ltr}
+#player.osd-on #car-bar{opacity:1;visibility:visible}
+#car-bar button{position:absolute;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(20,22,30,.72);color:var(--text-1);font-weight:700}
+#player.osd-on #car-bar button{pointer-events:auto}
+#car-bar .play{left:870px;top:430px;width:180px;height:180px}
+#car-bar .play .ico{font-size:84px}
+#car-bar .less,#car-bar .more{top:450px;width:140px;height:140px;font-size:44px}
+#car-bar .less{left:620px}
+#car-bar .more{left:1160px}
+#car-bar .top{top:56px;width:96px;height:96px}
+#car-bar .top .ico{font-size:44px}
+#car-bar .top.none{display:none}
+#car-bar .shut{left:96px}
+#car-bar .full{right:96px}
+#car-bar .menu{right:216px}
+#car-bar .eps{right:336px}
+#osd-title,#osd-sub{margin-left:128px;max-width:1040px}
+html[dir=rtl] #osd-title,html[dir=rtl] #osd-sub{right:auto;left:96px;margin-right:0;text-align:left}
+#osd-clock{display:none}
+/* a finger is wider than the line it has to hit */
+#scrub::before{content:"";position:absolute;left:-30px;right:-30px;top:-46px;bottom:-50px}
+#scrub .thumb i{width:32px;height:32px;margin:-6px 0 0 -6px}
+#upnext .ub span,#skip-btn{pointer-events:auto}

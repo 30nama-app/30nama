@@ -199,12 +199,17 @@ private fun Hero(slide: HeroSlide) {
         }
     }
 }
+/** `detail`: which episode, in small under the label. */
 @Composable
-fun PlayButton(label: String, wide: Boolean = true, enabled: Boolean = true, onClick: () -> Unit) =
+fun PlayButton(label: String, wide: Boolean = true, detail: String = "", enabled: Boolean = true, onClick: () -> Unit) =
     Row(Modifier.height(36.dp).clip(CircleShape).background(if (enabled) Theme.red else Theme.red.copy(alpha = 0.5f)).clickable(enabled, onClick = onClick)
-        .padding(horizontal = 16.dp).semantics(mergeDescendants = true) { contentDescription = label }, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+        .padding(horizontal = 16.dp).semantics(mergeDescendants = true) { contentDescription = "$label $detail".trim() }, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
         Glyph(R.drawable.ic_play_arrow_fill, size = 20.dp)
-        if (wide) Text(label, Modifier.clearAndSetSemantics {}, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        if (wide && detail.isEmpty()) Text(label, Modifier.clearAndSetSemantics {}, fontSize = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+        else if (wide) Column(Modifier.clearAndSetSemantics {}) {
+            Text(label, fontSize = 13.sp, lineHeight = 15.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+            Text(detail, color = Color.White.copy(alpha = 0.85f), fontSize = 11.sp, lineHeight = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1)
+        }
     }
 
 private class BrowseModel(private val store: AppStore, private val scope: CoroutineScope) {

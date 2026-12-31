@@ -261,7 +261,7 @@ private fun watchHere(film: TVState.Film, state: TVState, store: AppStore, conte
     val index = if (film.episode.isEmpty()) 0 else catalogue.episodes.indexOfFirst { Episode.sameNumber(it.number, film.episode) && it.season == Episode.seasonNumber(film.season) }
     if (index !in catalogue.episodes.indices) throw ProviderError.NoPlaybackSources()
     // A film that never opened on the TV has no second there; then this device's own place counts.
-    val time = if (film.duration > 0) (TVLink.state ?: state).time() else store.resume(post.id)?.time ?: 0.0
+    val time = if (film.duration > 0) (TVLink.state ?: state).time() else store.place(post, catalogue.episodes[index])
     attempt { TVLink.send("do" to "stop") }
     PlayerActivity.open(context, PlaybackRequest(post, catalogue, index, time))
 }

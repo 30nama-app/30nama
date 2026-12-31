@@ -5,6 +5,9 @@ import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -54,6 +57,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -91,9 +96,9 @@ import app.nama30.android.ui.SubtitleStyle
 import app.nama30.android.ui.Theme
 import app.nama30.android.ui.clock
 import app.nama30.media.EngineKind
-import kotlinx.coroutines.delay
 import java.util.Locale
 import kotlin.math.max
+import kotlinx.coroutines.delay
 
 private enum class Panel(@DrawableRes val icon: Int, private val en: String, private val fa: String) {
     QUALITY(R.drawable.ic_high_quality, "Quality", "کیفیت"), SUBTITLES(R.drawable.ic_subtitles, "Subtitles", "زیرنویس"), AUDIO(R.drawable.ic_graphic_eq, "Audio", "صدا"),
@@ -126,6 +131,8 @@ fun PlayerPage(model: PlayerModel, activity: PlayerActivity) {
     }
     LaunchedEffect(visible) { activity.bars(visible) }
     LaunchedEffect(panel) { if (panel == Panel.QUALITY) model.loadStreamChoices() }
+    LaunchedEffect(panel, scrub == null) { model.busy = panel != null || scrub != null }
+    val offers = !visible && !activity.small && !model.loading && model.problem == null && (model.skip != null || model.upNext != null)
     LaunchedEffect(activity.small) { if (activity.small) panel = null }
     BackHandler { if (panel != null) panel = null else activity.leave() }
 
@@ -143,12 +150,14 @@ fun PlayerPage(model: PlayerModel, activity: PlayerActivity) {
         if (model.subtitleText.isNotEmpty()) {
             val scale = if (activity.small) 0.4f else 1f
             val color = mapOf("yellow" to Color.Yellow, "cyan" to Color.Cyan, "green" to Color.Green)[Prefs.subtitleColor] ?: Color.White
-            Text(model.subtitleText, Modifier.align(Alignment.BottomCenter).padding(bottom = if (activity.small) 4.dp else if (visible) min(high * 0.3f, 150.dp) else 28.dp, start = 16.dp, end = 16.dp)
+            Text(model.subtitleText, Modifier.align(Alignment.BottomCenter).padding(bottom = if (activity.small) 4.dp else if (visible) min(high * 0.3f, 150.dp) else if (offers) 88.dp else 28.dp, start = 16.dp, end = 16.dp)
                 .background(Color.Black.copy(alpha = 0.6f), RoundedCornerShape(4.dp)).padding(horizontal = 10.dp * scale, vertical = 5.dp * scale),
                 color.copy(alpha = Prefs.subtitleBrightness), fontSize = (Prefs.subtitleSize * scale).sp, fontWeight = FontWeight.SemiBold, lineHeight = (Prefs.subtitleSize * scale * 1.3f).sp, textAlign = TextAlign.Center)
         }
         if (still) { if (visible) Controls(model, activity, scrub, { scrub = it; touched++ }, { touched++ }) { panel = it } }
         else AnimatedVisibility(visible, enter = fadeIn(), exit = fadeOut()) { Controls(model, activity, scrub, { scrub = it; touched++ }, { touched++ }) { panel = it } }
+        // Skip and Next show by themselves, also without the rest of the controls.
+        if (offers) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().windowInsetsPadding(WindowInsets.displayCutout).padding(horizontal = 24.dp, vertical = 20.dp), verticalAlignment = Alignment.CenterVertically) { SkipAndNext(model) {} }
         if (model.loading || model.waiting) Busy(Modifier.align(Alignment.Center), if (activity.small) 24.dp else 48.dp)
         model.goal?.takeIf { !activity.small }?.let { goal ->
             // One longer wait: how far it is, and why it is needed.
@@ -202,7 +211,7 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
             Box(Modifier.size(48.dp).background(Color.Black.copy(alpha = 0.65f), CircleShape), Alignment.Center) { IconButton(R.drawable.ic_close, store.tr("Close Player", "بستن پخش‌کننده")) { activity.leave() } }
             Column(Modifier.weight(1f)) {
                 Text(model.post.title.value(store.fa), fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val notes = listOfNotNull(if (model.post.isSeries) model.episode.label else null, if (model.offline || model.playingDownload) store.tr("Downloaded", "دانلود شده") else null)
+                val notes = listOfNotNull(if (model.post.isSeries) "\u2066" + model.episode.label + "\u2069" + model.episode.title.value(store.fa).let { if (it.isEmpty()) "" else "  $it" } else null, if (model.offline || model.playingDownload) store.tr("Downloaded", "دانلود شده") else null)
                 if (notes.isNotEmpty()) Text(notes.joinToString(" · "), color = Theme.quiet, fontSize = 12.sp)
             }
             if (TVLink.connected && model.problem == null) IconButton(R.drawable.ic_tv, store.tr("Play on TV", "پخش در تلویزیون"), enabled = !activity.moving) { activity.moveToTV() }
@@ -221,11 +230,7 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
         }
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth()) {
             Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                model.skip?.let { (label, end) -> Button({ model.seek(end); onUse() }) { Text(label) } }
-                Spacer(Modifier.weight(1f))
-                if (model.index + 1 < model.episodes.size) OutlinedButton({ model.start(model.index + 1); onUse() }) {
-                    Text(if (model.episode.credits > 0 && model.elapsed >= model.episode.credits) store.tr("Up Next", "قسمت بعد") else store.tr("Next Episode", "قسمت بعد"), color = Color.White)
-                }
+                SkipAndNext(model, onUse)
             }
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -243,6 +248,10 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), Arrangement.spacedBy(16.dp)) {
+                Row {
+                    if (model.index > 0) IconButton(R.drawable.ic_skip_previous_fill, store.tr("Previous Episode", "قسمت قبل"), 22.dp, enabled = !model.loading) { model.start(model.index - 1); onUse() }
+                    IconButton(R.drawable.ic_restart, store.tr("From the Beginning", "از اول"), 22.dp, enabled = !model.loading) { model.restart(); onUse() }
+                }
                 for (panel in Panel.entries) if (panel != Panel.EPISODES || model.post.isSeries) {
                     val label = if (panel == Panel.QUALITY && model.actualHeight > 0) "${model.resolution()}p" + model.readyText(store) else if (panel == Panel.SPEED) times(model.speed) else panel.title(store)
                     val name = panel.title(store)
@@ -257,14 +266,41 @@ private fun Controls(model: PlayerModel, activity: PlayerActivity, scrub: Float?
 }
 
 @Composable
+private fun RowScope.SkipAndNext(model: PlayerModel, onUse: () -> Unit) {
+    val store = LocalStore.current
+    model.skip?.let { (label, end) -> Button({ model.seek(end); onUse() }) { Text(label) } }
+    Spacer(Modifier.weight(1f))
+    if (model.index + 1 >= model.episodes.size) return
+    val since = model.upNext?.since
+    if (since != null) TextButton({ model.watchCredits() }) { Text(store.tr("Watch Credits", "تماشای تیتراژ"), color = Color.White) }
+    // During the end credits the button fills up with colour, and when it is full the next episode starts.
+    val filled = remember { Animatable(0f) }
+    LaunchedEffect(since) {
+        val gone = if (since == null) 0f else ((System.currentTimeMillis() - since) / NEXT_WAIT.toFloat()).coerceIn(0f, 1f)
+        filled.snapTo(gone)
+        if (since != null) filled.animateTo(1f, tween((NEXT_WAIT * (1 - gone)).toInt(), easing = LinearEasing))
+    }
+    val end = store.fa
+    Row(Modifier.clip(RoundedCornerShape(10.dp)).background(Color(0x99333338)).drawBehind {
+        val width = size.width * filled.value
+        drawRect(Theme.red, Offset(if (end) size.width - width else 0f, 0f), Size(width, size.height))
+    }.clickable { model.start(model.index + 1); onUse() }.heightIn(min = 48.dp).padding(horizontal = 18.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+        Glyph(R.drawable.ic_skip_next_fill, size = 22.dp)
+        Text(store.tr("Next Episode", "قسمت بعد"), color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
 private fun Episodes(model: PlayerModel, modifier: Modifier, close: () -> Unit) {
     var stills by remember { mutableStateOf(emptyMap<Int, EpisodeStill>()) }
     LaunchedEffect(Unit) { stills = EpisodeStills.load(model.post, model.episodes) }
+    val store = LocalStore.current
+    val mark = store.marks(model.post)
     LazyColumn(modifier, rememberLazyListState((model.index - 1).coerceAtLeast(0))) {
         itemsIndexed(model.episodes) { index, episode ->
-            Row(Modifier.fillMaxWidth().clickable { model.start(index); close() }.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                EpisodeLabel(episode, stills[index], Modifier.weight(1f))
-                if (index == model.index) Glyph(R.drawable.ic_check, tint = Theme.red)
+            Row(Modifier.fillMaxWidth().background(if (index == model.index) Theme.red.copy(alpha = 0.14f) else Color.Transparent).clickable { model.start(index); close() }.padding(horizontal = 16.dp, vertical = 8.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                EpisodeLabel(episode, stills[index], Modifier.weight(1f), mark(episode), if (index == model.index) store.tr("Now playing", "در حال پخش") else null)
+                if (index == model.index) Glyph(R.drawable.ic_play_arrow_fill, null, tint = Theme.red)
             }
         }
     }

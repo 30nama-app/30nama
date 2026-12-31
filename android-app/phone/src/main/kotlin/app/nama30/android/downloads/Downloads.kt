@@ -17,6 +17,7 @@ import app.nama30.android.core.Post
 import app.nama30.android.core.ProviderError
 import app.nama30.android.core.attempt
 import app.nama30.android.core.send
+import app.nama30.android.home.SkipTimes
 import app.nama30.android.player.AudioMix
 import app.nama30.android.player.Episode
 import app.nama30.android.player.EpisodeFiles
@@ -169,6 +170,18 @@ object Downloads {
         begin(record.id) {
             val right = EpisodeFiles.resolve(source, episode, all) ?: throw ProviderError.Unavailable()
             right to episode.subtitles(right)
+        }
+        val index = all.indexOfFirst { it.id == episode.id }
+        if ((episode.introEnd <= 0 || episode.credits <= 0) && index >= 0) this.scope.launch { // kept with the file, for watching without internet
+            val times = SkipTimes.find(post, all, index) ?: return@launch
+            if (times.intro == null && times.recap == null && times.credits == null) return@launch
+            update(record.id) {
+                val recap = times.recap.takeIf { _ -> it.recapEnd <= 0 }
+                val intro = times.intro.takeIf { _ -> it.introEnd <= 0 }
+                val credits = times.credits?.takeIf { c -> c.end <= 0 && !c.more && it.credits <= 0 }
+                it.copy(introStart = intro?.first ?: it.introStart, introEnd = intro?.second ?: it.introEnd, credits = credits?.start ?: it.credits,
+                    recapStart = recap?.first ?: it.recapStart, recapEnd = recap?.second ?: it.recapEnd)
+            }
         }
     }
     private fun begin(id: String, first: (suspend () -> Pair<MediaSource, Map<String, String>>)? = null) {
@@ -360,7 +373,7 @@ object Downloads {
         val episodes = saved(record.scope, record.post).mapNotNull { it.localEpisode }
         val index = episodes.indexOfFirst { it.id == record.episodeID || it.number == record.episode && it.season == record.season }
         if (index < 0) return null
-        val position = store.resume(record.post.id)?.takeIf(episodes[index]::matches)?.time ?: 0.0
+        val position = store.place(record.post, episodes[index])
         return PlaybackRequest(record.post, PlaybackCatalogue(episodes), index, position, offline = true)
     }
 }

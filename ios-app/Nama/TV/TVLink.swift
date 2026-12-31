@@ -237,7 +237,7 @@ final class TVLink: ObservableObject {
     /// When something last changed here that the TV should have too.
     private var newest: Date {
         let store = AppStore.shared, taste = store.taste
-        return ([store.picks?.date, store.mine.newest] + [store.data.history.values.map(\.updated).max(), store.data.dismissedOn?.values.max(), store.data.searchedOn?.values.max(), store.data.clearedOn?.values.max(), taste.marks.values.map(\.date).max(), taste.off?.values.max(), taste.hide?.values.map(\.date).max(), taste.titles?.values.map(\.date).max()]).compactMap { $0 }.max() ?? .distantPast
+        return ([store.picks?.date, store.mine.newest] + [store.data.history.values.map(\.updated).max(), store.data.dismissedOn?.values.max(), store.data.episodes?.values.flatMap { $0.values.map(\.said) }.max(), store.data.searchedOn?.values.max(), store.data.clearedOn?.values.max(), taste.marks.values.map(\.date).max(), taste.off?.values.max(), taste.hide?.values.map(\.date).max(), taste.titles?.values.map(\.date).max()]).compactMap { $0 }.max() ?? .distantPast
     }
     private var changed: Bool { newest > synced ?? .distantPast }
     /// By itself, at every chance while both apps are open: see `due`, when the TV asks, after a change here, when somebody else is

@@ -14,6 +14,8 @@ N.config = {
   version: '1.0.0',
   // TMDB v4 "API Read Access Token" (Bearer) or v3 API Key. Keep empty here; localStorage 'tmdbToken' (set from Settings) overrides. Empty = TMDB features off.
   tmdbToken: '',
+  // Parts a build leaves out: 'ai' and 'tmdb'. Those take a key, and the car site (car-app/) must never ask for one.
+  without: [],
   qrBase: 'https://30nama.com/auth/',
   qrPollMs: 5000,
   qrTimeoutMs: 60000,

@@ -133,6 +133,14 @@ data class ProgressRecord(
     val fraction get() = if (duration > 0) (time / duration).coerceIn(0.0, 1.0) else 0.0
 }
 
+/** One episode's own place, and whether it was watched: an episode that is started again stays watched. Each has its own time, for the sync. */
+@Serializable
+data class EpisodeMark(val time: Double = 0.0, val duration: Double = 0.0, val updated: Long = 0, val watched: Boolean = false, val said: Long = 0) {
+    /** The second at which it goes on. */
+    val place get() = if (duration > 0 && time / duration < 0.95) time else 0.0
+    val part get() = if (place > 0) place / duration else 0.0
+}
+
 data class Category(val id: String, val name: String) {
     companion object {
         fun from(value: J): Category? = value["slug"].text.ifEmpty { null }?.let { Category(it, value["name"].text.ifEmpty { it }) }
@@ -189,7 +197,19 @@ data class AccountData(
     val pendingDismissals: Set<String> = emptySet(),
     /** Watchlist and favorites of a profile that 30nama does not know, newest first. */
     val lists: Map<String, List<Post>> = emptyMap(),
+    /** Every episode of a series, by title and then by `Episode.key`. */
+    val episodes: Map<String, Map<String, EpisodeMark>> = emptyMap(),
 ) {
+    fun keepEpisode(id: String, key: String, mark: EpisodeMark) = copy(episodes = trimmed(episodes + (id to episodes[id].orEmpty() + (key to mark)), id))
+    companion object {
+        /** The titles used last stay; one title never pushes itself out. */
+        fun trimmed(all: Map<String, Map<String, EpisodeMark>>, id: String = ""): Map<String, Map<String, EpisodeMark>> {
+            if (all.values.sumOf { it.size } <= 4000) return all
+            var left = 4000 - all[id].orEmpty().size
+            return all.filterKeys { it == id } + all.entries.filter { it.key != id }.sortedByDescending { title -> title.value.values.maxOfOrNull { maxOf(it.updated, it.said) } ?: 0 }
+                .filter { left -= it.value.size; left >= 0 }.associate { it.toPair() }
+        }
+    }
     fun keepListed(post: Post, group: String, on: Boolean): AccountData {
         val others = lists[group].orEmpty().filter { it.id != post.id }
         return copy(lists = lists + (group to if (on) listOf(post) + others else others))

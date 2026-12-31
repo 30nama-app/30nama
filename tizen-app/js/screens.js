@@ -688,7 +688,7 @@
       }
       function playLabel() {
         var info0 = items[startIdx] && items[startIdx].info || {};
-        return resume ? N.t('resume') + (isSeries ? ' S' + (info0.season || 1) + '·E' + ui.epLabel(info0.episode, startIdx + 1) : '') : N.t('play');
+        return resume ? N.t(resume.time > 0 || !isSeries ? 'resume' : 'play') + (isSeries ? ' \u2066S' + (info0.season || 1) + ' · E' + ui.epLabel(info0.episode, startIdx + 1) + '\u2069' : '') : N.t('play');
       }
       var playB = ui.btn(waiting ? N.t('loading') : items.length ? playLabel() : N.t('play'), function () {
         if (waiting) { autoPending = true; return; }
@@ -840,16 +840,18 @@
             };
             tabs.appendChild(t);
           });
-          ui.tabStrip(tabs);
+          ui.tabStrip(tabs, 1000);
         }
         atEpisode(startIdx);
       }
       function buildSeason(s) {
-        var r = epRow, tiles = [], at = Math.max(0, map[s].indexOf(epMem[s]));
+        var r = epRow, look = N.progress.look(post.id), tiles = [], at = Math.max(0, map[s].indexOf(epMem[s]));
         r.tr.innerHTML = ''; r.cs = []; r.ws = [];
         map[s].forEach(function (idx, i) {
-          var it = items[idx], prog = resume && resume.idx === idx && Number(resume.duration) > 0 ? Number(resume.time) / Number(resume.duration) : 0;
-          var t = ui.epTile(it, idx, { progress: prog });
+          var it = items[idx];
+          var t = ui.epTile(it, idx, { seen: known(look, idx) });
+          if (resume && idx === startIdx) { t.classList.add('now'); t.appendChild(el('div', 'np', N.t(resume.time > 0 ? 'goesOnHere' : 'nextHere'))); }
+          t.onlong = function () { ui.epMenu(post, it, idx, function () { if (dead) return; pickStart(); playB.lastChild.textContent = playLabel(); paintRm(); look = N.progress.look(post.id); ui.epSeen(t, known(look, idx)); count(); }); };
           t.onclick = function () { play(idx, true); };
           xPut(r, t, 360, function () { epMem[s] = idx; ui.epNear(tiles, i); });
           t._idx = idx; tiles.push(t);
@@ -858,8 +860,17 @@
         r.mem = tiles._at = at; ui.epPics(post, s, tiles);
         // start at the remembered episode (no animation, nothing carried over from another season)
         r.tr.style.transition = 'none'; r.tr._s = null; r.tr.style.transform = ''; ui.slideTo(r.tr, tiles[at]._x); void r.tr.offsetWidth; r.tr.style.transition = '';
-        tmeta.textContent = tiles.length + ' ' + N.t('episodes');
+        function count() {
+          tmeta.textContent = ui.epCount(map[s].map(function (i) { return items[i]; }), look);
+          if (seasons.length > 1) { // and the whole series
+            var n = items.filter(function (it) { var x = look(it); return x && x.done; }).length;
+            if (n) tmeta.textContent += '  ·  ' + N.t('ofSeries').replace('%', '\u2066' + n + ' / ' + items.length + '\u2069');
+          }
+        }
+        count();
       }
+      // 30nama may know a place in an episode that was never opened on this TV
+      function known(look, idx) { return look(items[idx]) || (resume && resume.idx === idx && resume.duration > 0 ? { time: resume.time, duration: resume.duration, done: false } : null); }
       function showSeason(s, now) {
         if (s === curS) return; curS = s;
         if (tabs) for (var q = 0; q < tabs.children.length; q++) if (tabs.children[q].classList.toggle('cur', tabs.children[q]._s === s)) tabs.reveal(tabs.children[q], now);
@@ -1051,7 +1062,7 @@
       if (tmOn) N.tmdb.details(post).then(function (d) { if (!dead && d) paintTmdb(d); }).catch(function () {});
       current.onPlayerClosed = function () {
         var last = N.player.last;
-        if (last && String(last.post_id) === String(post.id)) cw = { file_id: last.file_id, time: last.time, duration: last.duration };
+        if (last && String(last.post_id) === String(post.id)) cw = { file_id: last.file_id, time: last.time, duration: last.duration, at: last.at };
         // the local record was updated while playing (also for episodes the backend can't track)
         if (N.player.post && String(N.player.post.id) === String(post.id)) { pickStart(); playB.lastChild.textContent = playLabel(); paintRm(); }
         if (!simDone) buildSimilar();
@@ -1201,7 +1212,7 @@
     panel.appendChild(el('div', 'kb-hint', N.t('kbHint')));
     var recent = key(N.t('recentSearch'), 'recent-search', openRecent);
     var under = el('div', 'under'), phoneB = N.phone.button(), askB = key(ui.icon('spark'), 'recent-search ask-key', function () { N.go('ask', {}); }); askB.appendChild(el('span', '', N.t('aiAsk')));
-    under.appendChild(recent); under.appendChild(askB); if (phoneB) under.appendChild(phoneB); panel.appendChild(under);
+    under.appendChild(recent); if (N.config.without.indexOf('ai') < 0) under.appendChild(askB); if (phoneB) under.appendChild(phoneB); panel.appendChild(under);
     recent.style.display = recents().length ? '' : 'none';
     var sug = el('div', 'sug'), sugW = el('div', 'sug-w'), sugs = [], pool = null, inPool = {}, picking = null, listed = [], ranks = {}, hint = panel.querySelector('.kb-hint');
     sug.appendChild(sugW); panel.appendChild(sug);
@@ -1526,6 +1537,7 @@
       var kinds = (m.categories || []).slice(); if (!kinds.some(function (c) { return c.slug === 'anime'; })) kinds.push({ slug: 'anime', name: N.t('anime') }); // not in the side menu
       kinds.forEach(function (c) { cats.appendChild(ui.pill(c.name, function () { N.go('archive', { slug: c.slug, name: c.name }); }, false)); });
       [['streamingServices', N.catalogue.services], ['studios', N.catalogue.studios]].forEach(function (x) {
+        if (!x[1].length) return; // the car site has no list of services
         box.appendChild(el('div', 'sec-h', N.t(x[0])));
         var g = el('div', 'cats more'); box.appendChild(g);
         x[1].forEach(function (s) { g.appendChild(ui.pill(N.discover.shelfName(s.id), function () { N.go('shelf', { id: s.id }); }, false)); });
@@ -1924,7 +1936,7 @@
 
   /* ================= Settings ================= */
   S.settings = function (root, params, restore) {
-    return sections(root, params, restore, 'settings', ['account'].concat(N.phone.can() ? ['phone'] : [], ['language', 'playback', 'display', 'taste', 'tmdb', 'about']));
+    return sections(root, params, restore, 'settings', ['account'].concat(N.phone.can() ? ['phone'] : [], ['language', 'playback', 'display', 'taste', 'tmdb', 'about']).filter(function (k) { return N.config.without.indexOf(k) < 0; }));
   };
   /* ================= AI: everything OpenAI does for the profile in use (ai.js) ================= */
   S.ai = function (root, params, restore) { return sections(root, params, restore, 'aiTitleP', ['aiKnows', 'aiWords', 'aiPicks', 'taste', 'ai'], N.ai.ready() || N.ai.about() ? 'aiKnows' : 'ai'); };
@@ -2028,6 +2040,7 @@
         p.appendChild(info(N.t('apiHost'), (N.api.host || '').replace(/^https?:\/\//, '').replace(/\/api.*$/, '')));
         p.appendChild(info(N.t('tmdb'), N.tmdb.mock() ? N.t('tmdbMock') : (N.tmdb.token() ? N.t('tmdbOn') : N.t('tmdbOff'))));
         if (N.tmdb.enabled()) p.appendChild(el('div', 'note', N.t('tmdbCredit')));
+        p.appendChild(el('div', 'note', N.t('introCredit')));
       },
       aiKnows: knowsPane, aiWords: wordsPane, aiPicks: picksPane, ai: aiPane, tmdb: tmdbPane
     };

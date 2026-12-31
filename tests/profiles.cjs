@@ -32,6 +32,15 @@ const plain=x=>JSON.parse(JSON.stringify(x)),P=N.profiles;
  N.taste.setWatched(post(4),false);N.progress.forget(4);
  const eps=[1,2,3].map(n=>({info:{file_id:n,season:1,episode:n}})),show=Object.assign(post(3),{options:{is_series:true}}),at=(n,t)=>N.progress.pick(3,{file_id:n,time:t,duration:100},eps,show);
  assert.deepEqual([at(1,50).idx,at(1,50).time],[0,50]);assert.deepEqual([at(1,97).idx,at(1,97).time],[1,0],'a finished episode leads to the next one');assert.equal(at(3,97),null,'nothing after the last one');
+ { // every episode has its own place and mark; what was played last is what goes on
+  const show=Object.assign(post(30),{options:{is_series:true}}),it=(s,e)=>({info:{season:s,episode:e}}),all=[it(1,1),it(1,2),it(2,'5'),it(2,'6,7'),it(5,5)],W=N.progress,pick=x=>{const r=W.pick(30,null,all,show,x);return r&&[r.idx,r.time];},see=i=>{const r=W.look(30)(all[i]);return r&&[r.time,r.done];};
+  W.save(30,all[4],300,1000,show);W.save(30,all[1],990,1000,show);assert.deepEqual(pick(),[2,0]);W.save(30,all[2],400,1000,show);
+  assert.deepEqual([see(0),see(1),see(2),see(4)],[null,[990,true],[400,false],[300,false]]);assert.deepEqual(pick(),[2,400],'an earlier episode played later goes on');
+  assert.deepEqual([W.place(30,all[1]),W.place(30,all[4])],[0,300]);assert.deepEqual(pick({s:5,e:5}),[4,300],'an episode a phone asks for goes on where it was left');
+  W.save(30,all[1],20,1000,show);assert.deepEqual(see(1),[20,true],'started again, it stays watched');W.save(30,all[2],400,1000,show);
+  W.setEpisode(30,all[2],true);assert.deepEqual(pick(),[3,0],'marked by hand: on to the next one');W.setEpisode(30,all[1],false);assert.deepEqual(see(1),[0,false]);
+  assert.equal(W.epKey('Season 2','6, 7'),'2x6–7');W.forget(30);assert.deepEqual(see(4),[300,false],'marks stay when it leaves Continue watching');
+ }
  { // Continue watching never loses a title that 30nama did not answer about, or whose last position it never got
   P.use('');const ids=(a,b)=>plain(N.wp.cw(a,b).posts.map(p=>p.id)),put=(srv,t)=>{N.store.set('wpServer',{});N.store.set('wpLocal',{});N.wp.observe(9,{file_id:'5',time:srv,duration:1000});N.wp.keep({post_id:9,file_id:'5',time:t,duration:1000},{},post(9));};
   put(100,600);assert.deepEqual(ids(null),[9],'no answer');assert.deepEqual(ids([],[]),[9],'the last position never arrived');

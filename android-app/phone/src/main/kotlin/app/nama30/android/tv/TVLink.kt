@@ -292,7 +292,7 @@ object TVLink {
             val taste = store.taste
             val data = store.data
             return listOfNotNull(store.picks?.date, store.mine.newest, data.history.values.maxOfOrNull { it.updated }, data.dismissedOn.values.maxOrNull(), data.searchedOn.values.maxOrNull(),
-                data.clearedOn.values.maxOrNull(), taste.marks.values.maxOfOrNull { it.date }, taste.off.values.maxOrNull(), taste.hide.values.maxOfOrNull { it.date }, taste.titles.values.maxOfOrNull { it.date }).max()
+                data.clearedOn.values.maxOrNull(), data.episodes.values.maxOfOrNull { title -> title.values.maxOfOrNull { it.said } ?: 0 }, taste.marks.values.maxOfOrNull { it.date }, taste.off.values.maxOrNull(), taste.hide.values.maxOfOrNull { it.date }, taste.titles.values.maxOfOrNull { it.date }).max()
         }
     private val changed get() = newest > (synced ?: 0)
     /**

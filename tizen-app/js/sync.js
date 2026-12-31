@@ -8,6 +8,7 @@
      ai is the list of picks from OpenAI, {t, about, items: [{p, w}], past: [name]}. The key is never part of this.
      me is what else AI has for this profile (ai.js, A.mine): {w: {s, t}: the viewer's own words, k: what their choices say, v: {id: what was said about a title},
         o: {v, t}: "Use my taste", c: {t, q, talk, items}: the last question and its answer; an empty q means that it was closed}
+     eps is every episode's own place, {title id: {'2x5': [time, duration, when, watched, when that was decided]}} (progress.js)
      find is what was searched for: {on: [{q, t}], off: {name: t}}; off are the ones that were cleared
      answer: the same without who, or {error: 'account' | 'profile'} */
 (function () {
@@ -76,7 +77,7 @@
       if (r || m) items.push(x);
     });
     items.sort(function (x, y) { return Math.max((y.r || {}).at || 0, (y.m || {}).t || 0) - Math.max((x.r || {}).at || 0, (x.m || {}).t || 0); });
-    return { now: Date.now(), items: items.slice(0, MAXITEMS), gone: N.store.get('gone', {}), hide: b.hide, titles: Object.keys(b.titles).map(function (id) { return { p: card(b.titles[id].p), t: num(b.titles[id].t) }; }).filter(function (x) { return x.p; }).sort(function (x, y) { return y.t - x.t; }).slice(0, 300), off: b.off, asked: b.asked, ai: picks(), me: mine(), find: (function () { var x = searches(); return { on: Object.keys(x.on).map(function (k) { return x.on[k]; }), off: x.off }; })() };
+    return { now: Date.now(), eps: N.store.get('eps', {}), items: items.slice(0, MAXITEMS), gone: N.store.get('gone', {}), hide: b.hide, titles: Object.keys(b.titles).map(function (id) { return { p: card(b.titles[id].p), t: num(b.titles[id].t) }; }).filter(function (x) { return x.p; }).sort(function (x, y) { return y.t - x.t; }).slice(0, 300), off: b.off, asked: b.asked, ai: picks(), me: mine(), find: (function () { var x = searches(); return { on: Object.keys(x.on).map(function (k) { return x.on[k]; }), off: x.off }; })() };
   }
   // newest first wins; returns how many titles changed here
   function merge(q, shift) {
@@ -112,6 +113,20 @@
         }
       }
     });
+    var eps = N.store.get('eps', {}), epsNew = '';
+    Object.keys(q.eps || {}).slice(0, 1000).forEach(function (id) {
+      var theirs = q.eps[id], new1 = 0; if (!good(id) || !theirs || typeof theirs !== 'object') return;
+      Object.keys(theirs).slice(0, 4000).forEach(function (k) {
+        var x = theirs[k], own = (eps[id] || {})[k], y = own ? own.slice() : [0, 0, 0, 0, 0], a, w; if (!/^\d{1,5}x[^\s"'<>\\]{1,20}$/.test(k) || !(x instanceof Array)) return;
+        a = when(x[2]); w = when(x[4]); // the place and the mark each have their own newest
+        if (a > y[2] + 1000) { y[0] = Math.floor(num(x[0])); y[1] = Math.floor(num(x[1])); y[2] = a; }
+        if (w > y[4] + 1000) { y[3] = x[3] ? 1 : 0; y[4] = w; }
+        if (own && own[2] === y[2] && own[4] === y[4] || !y[2] && !y[4]) return;
+        (eps[id] || (eps[id] = {}))[k] = y; new1 = 1;
+      });
+      if (new1) { epsNew = id; marks++; }
+    });
+    if (epsNew) N.progress.keepEps(eps, epsNew);
     Object.keys(q.gone || {}).slice(0, 400).forEach(function (id) {
       var at = when(q.gone[id]), own = place(id, prog, loc);
       if (!good(id) || id === busy || at <= num(gone[id]) || (own && own.at >= at)) return;

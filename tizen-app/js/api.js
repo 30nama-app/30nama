@@ -109,7 +109,7 @@
     });
     // first success wins
     return new Promise(function (res) {
-      var left = tries.length, done = false;
+      var left = tries.length, done = false; if (!left) res(C.fallbackHosts);
       tries.forEach(function (p) {
         p.then(function (l) { if (!done) { done = true; res(l); } }, function () { if (--left === 0 && !done) res(C.fallbackHosts); });
       });
@@ -470,7 +470,7 @@
     wp.observe(postId, c);
     var loc = N.store.get('wpLocal', {})[String(postId)], srv = N.store.get('wpServer', {})[String(postId)];
     var r = loc && (!srv || loc.at >= srv.at) ? loc : srv;
-    return r ? { file_id: r.file_id, time: r.time, duration: r.duration } : null;
+    return r ? { file_id: r.file_id, time: r.time, duration: r.duration, at: r.at } : null;
   };
   /* Home's Continue Watching: apply our newer local progress to the server's list. Entries where the local record wins
      and disagrees with the server move up by the time we watched them (the server's order is kept among the rest);

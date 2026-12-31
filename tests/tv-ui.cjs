@@ -142,6 +142,7 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  await page.keyboard.press(lang==='fa'?'ArrowLeft':'ArrowRight');await page.keyboard.press('Enter');
  await check('episode action moves to the episodes row',()=>({ok:!!N.nav.cur.closest('.x-eps')&&!N.nav.scopes.length}));
  await page.keyboard.press('ArrowUp');await page.keyboard.press(lang==='fa'?'ArrowLeft':'ArrowRight');await page.keyboard.press('ArrowDown');await page.waitForTimeout(250);
+ await check('episodes say how far they were watched, without shouting',()=>{const p=testPosts[0],s=Object.assign({},p,{options:{is_series:true}}),mk=(e,t)=>N.progress.save(p.id,{info:{file_id:'z'+e,season:9,episode:e}},t,1000,s);mk(1,999);mk(2,400);const look=N.progress.look(p.id),t=[1,2,3].map(e=>N.ui.epTile({info:{season:9,episode:e,title:e===1?'Pilot':''}},e-1,{seen:look({info:{season:9,episode:e}})}));N.progress.forget(p.id);N.store.del('eps');N.store.del('history');return {ok:t[0].classList.contains('done')&&!!t[0].querySelector('.chk')&&!t[0].querySelector('.ep-p')&&t[0].querySelector('.et').textContent==='Pilot'&&!t[1].classList.contains('done')&&!!t[1].querySelector('.ep-p')&&!t[2].querySelector('.chk')&&t[2].classList.contains('noname')};});
  await check('season switching focuses a live episode',()=>({ok:!!N.nav.cur.closest('.x-eps')&&document.body.contains(N.nav.cur)&&N.nav.cur._idx===5}));
  await page.screenshot({path:path.join(out,lang+'-episodes.png')});
  await page.keyboard.press('Escape');
@@ -176,6 +177,12 @@ const artwork = (poster,i=0) => `<svg xmlns="http://www.w3.org/2000/svg" width="
  const shown=await page.evaluate(()=>document.getElementById('upnext').classList.contains('show'));assert(shown,lang+': the next episode card stays after a key');
  await page.waitForFunction(()=>N.player.index===1&&N.player.be&&!N.player.loading,null,{timeout:14000}).catch(()=>{});
  await check('the next episode starts by itself',()=>({ok:N.player.index===1&&N.player.open,index:N.player.index}));
+ await page.evaluate(()=>{N.player.openMenu();const b=document.querySelector('.pmt.act-end').previousSibling;N.nav.focus(b);b.onclick();});await page.waitForTimeout(100);
+ await check('the menu goes back to the previous episode',()=>({ok:N.player.index===0&&N.player.open&&!N.player.menuOpen,index:N.player.index}));
+ // 30nama gives no times for this episode: they come from outside, and the one with two parts gives its longest.
+ const outside=await page.evaluate(async()=>{const real=window.fetch,asked=[];window.fetch=u=>{asked.push(String(u));return /introdb\.app/.test(u)?Promise.reject(new Error('refused')):Promise.resolve({ok:true,json:()=>({intro:[{start_ms:null,end_ms:14000},{start_ms:37000,end_ms:68000}],credits:[{start_ms:1241500,end_ms:null}]})});};
+  const x=await N.discover.skips({id:'skip1',options:{is_series:true},score:{imdb:{link:'https://www.imdb.com/title/tt0386676/'}}},{info:{season:3,episode:5}},1);window.fetch=real;return {x,asked};});
+ assert(outside.x&&outside.x.intro.join()==='37,68'&&outside.x.credits.at===1241.5&&outside.asked.some(u=>/theintrodb.*tt0386676&season=3&episode=5$/.test(u)),lang+': the intro of an episode is found outside 30nama',outside);
  // OK presses what is on screen: Skip intro, then Play now. After Down it pauses, and while paused it plays on.
  await page.evaluate(()=>{window.seeks=[];webapis.avplay.seekTo=(v,ok)=>{seeks.push(v);if(ok)ok();};const it=n=>({info:{file_id:'s'+n,season:1,episode:n},options:{intro_start:5,intro_end:40,end:100},file:{m3u8:'https://offline.invalid/test.m3u8'}});N.player.start(testPosts[0],[it(1),it(2),it(3)],0);});
  await page.waitForFunction(()=>N.player.be&&!N.player.loading);await page.evaluate(()=>{N.player.hideChrome();avl.oncurrentplaytime(10000);});await page.waitForSelector('#skip-btn.show.focus');

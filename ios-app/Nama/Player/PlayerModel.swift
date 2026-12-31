@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import AVKit
 
 struct PlaybackRequest: Identifiable {
     let id = UUID()
@@ -73,7 +74,7 @@ final class PlayerModel: ObservableObject {
     private var brokenDownloads = Set<String>()
     private var opened = Date.distantPast
     private var resumeAfterInterruption = false
-    private var ticks = 0
+    private var ticks = 0, apart = 0, movedAt = Date()
     private var goalEnds = Date.distantPast, goalLast = Date.distantPast, goalNext = PlayerModel.shortest, calm = Date.distantPast
     private static let shortest = 20.0, longest = 60.0
 
@@ -120,9 +121,123 @@ final class PlayerModel: ObservableObject {
         let identity = selected.downloadID.nilIfEmpty ?? selected.url.lastPathComponent
         return base + ":file:" + identity
     }
+    /// From `SkipTimes`, when 30nama has none for this episode.
+    private var skipTimes: SkipTimes?
+
+    /// The end credits run and there is a next episode: its button shows by itself. `since` is set while it fills up.
+    struct UpNext: Equatable { var since: Date? }
+    static let nextWait = 5.0
+    @Published private(set) var upNext: UpNext?
+    /// A list is open or the time bar is held: nothing starts by itself then.
+    var busy = false
+    private var creditsKept = false
+    /// 30nama's own time, else the one from outside when it fits this file, else the last seconds. `more`: a scene follows the credits.
+    private var creditsStart: (at: Double, more: Bool)? {
+        if episode.credits > 0 { return (episode.credits, false) }
+        if let credits = skipTimes?.credits, credits.start > duration * 0.6, credits.start < duration - 6 {
+            return (credits.start, credits.more || credits.end > 0 && duration - credits.end > 30)
+        }
+        return duration > 120 ? (duration - Self.nextWait - 1, false) : nil
+    }
+    private func countNext() {
+        guard index + 1 < episodes.count, let credits = creditsStart, elapsed >= credits.at else {
+            if upNext != nil { upNext = nil }
+            if let at = creditsStart?.at, elapsed < at - 3 { creditsKept = false }
+            return
+        }
+        guard !creditsKept else { return }
+        let counts = !credits.more && !busy && wantPlaying && !waiting && UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true
+        if upNext == nil || (upNext?.since != nil) != counts { upNext = UpNext(since: counts ? Date() : nil) }
+        if let since = upNext?.since, Date().timeIntervalSince(since) >= Self.nextWait { start(index + 1) }
+    }
+    func watchCredits() { creditsKept = true; upNext = nil }
+    func restart() { guard !loading else { return }; seek(0); setPlaying(true) }
+
+    // The small window over other apps. AVPlayer has it by itself; for VLC a light stream stands ready and takes over.
+
+    /// The window shows.
+    private var small = false { didSet { nativeEngine.keep = small } }
+    /// The VLC source to go back to when the window closes.
+    @Published private(set) var behind: MediaSource?
+    private var standIn: MediaSource?
+    private var standTask: Task<Void, Never>?
+    private var stoodAt = Date.distantPast, standTries = 0
+    /// An episode began in the window, perhaps not in the best quality.
+    private var beganSmall = false
+
+    private func readyStandIn() {
+        guard engineKind == .vlc, !small, !offline, standTask == nil, AVPictureInPictureController.isPictureInPictureSupported() else { return }
+        if standIn != nil {
+            guard nativeEngine.standing else { standIn = nil; return }
+            nativeEngine.breathe(wantPlaying && !waiting)
+            if wantPlaying, Date().timeIntervalSince(stoodAt) > 120, !ready.slow {
+                stoodAt = Date()
+                Task { await nativeEngine.follow(elapsed) }
+            }
+            return
+        }
+        // Not while the film itself needs the whole connection.
+        guard wantPlaying, !waiting, !ready.slow, standTries < 2, Date().timeIntervalSince(opened) > 8, Date().timeIntervalSince(stoodAt) > 30 else { return }
+        standTries += 1; stoodAt = Date()
+        let current = generation, wanted = episode, old = Date().timeIntervalSince(fetched) > 1800
+        standTask = Task {
+            defer { if generation == current { standTask = nil } }
+            var choices = wanted.sources
+            if old, let fresh = try? await store.playback(post), let match = fresh.episodes.first(where: { $0.sameEpisode(as: wanted) }) { choices = match.sources }
+            guard generation == current, !Task.isCancelled else { return }
+            // Small is enough for a small window.
+            func far(_ source: MediaSource) -> Int { (source.direct ? 10_000 : 0) + (source.height == 0 ? 500 : abs(source.height - 720)) }
+            guard let light = choices.filter({ $0.nativeSupported && !$0.url.isFileURL }).min(by: { far($0) < far($1) }) else { standTries = 9; return }
+            let ready = await nativeEngine.stand(light.url, at: elapsed)
+            if ready, generation == current, engineKind == .vlc { standIn = light }
+        }
+    }
+    func smallStarted() {
+        small = true
+        guard engineKind == .vlc, let light = standIn, !loading else { return }
+        behind = selected
+        vlcEngine.pause()
+        goal = nil; waiting = false
+        engineKind = .native
+        selected = light
+        nativeEngine.takeOver(at: elapsed, speed: speed)
+        if !wantPlaying { nativeEngine.pause() }
+    }
+    func smallEnded() {
+        guard small else { return }
+        small = false
+        if UIApplication.shared.applicationState != .background { backToFull(); return }
+        // Closed over another app: it stops there. The full picture comes back with the app, which may be opening just now.
+        Task {
+            try? await Task.sleep(for: .milliseconds(700))
+            if !small, UIApplication.shared.applicationState == .background { setPlaying(false) }
+        }
+    }
+    func enteredForeground() { if !small { backToFull() } }
+    private func backToFull() {
+        guard !closed, !loading else { return }
+        if let source = behind {
+            let place = nativeEngine.time
+            behind = nil
+            nativeEngine.pause()
+            engineKind = .vlc
+            selected = source
+            nativeEngine.standBack()
+            Task { await vlcEngine.seek(place); if wantPlaying { vlcEngine.play(speed: speed) } }
+        } else if beganSmall, let best = starting, best.id != selected?.id || preferredEngine(for: best) != engineKind {
+            let place = engine.time
+            generation = UUID()
+            let current = generation
+            loadTask = Task { await open(best, position: place, generation: current) }
+        }
+        beganSmall = false
+    }
     var skip: (String, Double)? {
-        if elapsed >= episode.introStart && elapsed < episode.introEnd - 1 { return (store.tr("Skip Intro", "رد کردن مقدمه"), episode.introEnd) }
-        if elapsed >= episode.recapStart && elapsed < episode.recapEnd - 1 { return (store.tr("Skip Recap", "رد کردن خلاصه"), episode.recapEnd) }
+        // What 30nama says about its own file comes first.
+        let intro = episode.introEnd > max(0, episode.introStart) ? episode.introStart...episode.introEnd : skipTimes?.intro
+        let recap = episode.recapEnd > max(0, episode.recapStart) ? episode.recapStart...episode.recapEnd : skipTimes?.recap
+        if let intro, elapsed >= intro.lowerBound, elapsed < intro.upperBound - 1 { return (store.tr("Skip Intro", "رد کردن مقدمه"), intro.upperBound) }
+        if let recap, elapsed >= recap.lowerBound, elapsed < recap.upperBound - 1 { return (store.tr("Skip Recap", "رد کردن خلاصه"), recap.upperBound) }
         return nil
     }
     func begin() {
@@ -175,25 +290,31 @@ final class PlayerModel: ObservableObject {
         guard !closed, wantPlaying != value else { return }
         wantPlaying = value
         paused = !value
+        movedAt = Date()
         goal = nil // pausing, and playing again, ends the wait
         guard !loading, problem == nil else { return }
         if value { engine.play(speed: speed) } else { engine.pause(); report(final: true) }
     }
 
-    /// VLC cannot draw in the background, so it pauses there. AVPlayer manages this itself.
+    /// VLC cannot draw in the background, so it pauses there, unless the small window took over. AVPlayer manages this itself.
     func enteredBackground() {
         report(final: true)
         if engineKind == .vlc { setPlaying(false) }
     }
 
-    func start(_ next: Int, position: Double = 0, refresh: Bool = true) {
+    /// Without a position, another episode goes on where it was left, and the same one starts again. One left near its end starts
+    /// again too: its credits would jump on to the next.
+    func start(_ next: Int, position wantedPosition: Double? = nil, refresh: Bool = true) {
         guard episodes.indices.contains(next), !closed else { return }
-        if !loading { report(final: true) }
+        // On to the next one during the credits: this one was seen.
+        if !loading { report(final: true, done: next == index + 1 && (creditsStart.map { elapsed >= $0.at } ?? false)) }
         loadTask?.cancel()
         subtitleTask?.cancel(); checkTask?.cancel(); choicesTask?.cancel(); choicesTask = nil
         generation = UUID()
-        let current = generation
+        let current = generation, position = wantedPosition ?? (next == index || (store.marks(post)(episodes[next])?.part ?? 0) > 0.9 ? 0 : store.place(post, episodes[next]))
         engine.stop()
+        dropStandIn()
+        upNext = nil; creditsKept = false; beganSmall = small
         index = next
         selected = nil
         sources = []
@@ -213,13 +334,20 @@ final class PlayerModel: ObservableObject {
         track = SubtitleTrack(); subtitleText = ""
         importedTrack = nil; importedSubtitleName = nil
         skippedSegments.removeAll()
+        skipTimes = nil
+        if episode.introEnd <= 0 || episode.credits <= 0 {
+            Task { [weak self, post, episodes] in
+                let times = await SkipTimes.find(post, episodes, next)
+                if let self, generation == current { skipTimes = times }
+            }
+        }
         if subtitle == "imported" { subtitle = UserDefaults.standard.string(forKey: "subtitle-language") ?? "off" }
         offset = UserDefaults.standard.double(forKey: "subtitle-offset:" + post.id + ":" + episode.id)
         let wanted = wanted
         self.wanted = nil
         loadTask = Task { [weak self] in
             guard let self else { return }
-            if wanted == nil, let saved = savedSource {
+            if wanted == nil, let saved = savedSource, !small || saved.nativeSupported {
                 sources = [saved]
                 await open(saved, position: position, generation: current)
                 return
@@ -228,7 +356,7 @@ final class PlayerModel: ObservableObject {
                 let requested = episode
                 if let fresh = try? await store.playback(post), generation == current, !Task.isCancelled,
                    let match = fresh.episodes.firstIndex(where: { $0.sameEpisode(as: requested) }) {
-                    episodes = fresh.episodes; index = match; partial = fresh.partial; fetched = fresh.fetched
+                    episodes = fresh.named(like: episodes).episodes; index = match; partial = fresh.partial; fetched = fresh.fetched
                 }
             }
             guard generation == current, !Task.isCancelled, !closed else { return }
@@ -237,7 +365,7 @@ final class PlayerModel: ObservableObject {
             sources = choices
             let chosen = wanted.flatMap { wanted in choices.first { $0.supported && $0.id == wanted.id } ?? choices.first { $0.supported && $0.sameKind(as: wanted) } }
             automaticSource = chosen == nil
-            guard let best = chosen ?? starting else {
+            guard let best = chosen ?? (small ? best(of: StartQuality.current.order(sources.filter(\.nativeSupported))) : nil) ?? starting else {
                 problem = store.tr("30nama returned no compatible playback sources for this episode.", "منبع سازگار برای پخش این قسمت موجود نیست.")
                 loading = false
                 return
@@ -263,6 +391,12 @@ final class PlayerModel: ObservableObject {
         source.engine(preference: UserDefaults.standard.string(forKey: "player-engine") ?? "auto")
     }
 
+    private func dropStandIn() {
+        standTask?.cancel(); standTask = nil
+        if behind != nil { behind = nil; vlcEngine.stop() }
+        else if engineKind == .vlc, !small { nativeEngine.stop() }
+        standIn = nil; standTries = 0; stoodAt = .distantPast
+    }
     private func attemptKey(_ source: MediaSource, _ kind: PlayerEngineKind) -> String {
         source.id + "|" + kind.rawValue
     }
@@ -270,12 +404,19 @@ final class PlayerModel: ObservableObject {
     private func open(_ source: MediaSource, position: Double, generation current: UUID,
                       forcedEngine: PlayerEngineKind? = nil) async {
         guard !closed, !Task.isCancelled, generation == current else { return }
-        let kind = forcedEngine ?? preferredEngine(for: source)
+        // The small window can show only AVPlayer.
+        let kind = forcedEngine ?? (small && source.nativeSupported ? .native : preferredEngine(for: source))
         attempted.insert(attemptKey(source, kind))
         let priorAudio = audioTracks.first { $0.id == activeAudio }?.name
         let priorSubtitle = embeddedTracks.first { "embedded:" + $0.id == subtitle }?.name
         checkTask?.cancel()
+        if small, kind == .vlc {
+            // Nothing to show there: the window closes, and the episode waits until the app is opened.
+            wantPlaying = false; paused = true
+            nativeEngine.keep = false; nativeEngine.stop()
+        }
         if kind != engineKind { engine.stop(); engineKind = kind }
+        dropStandIn()
         activateAudio()
         let activeEngine = engine
         selected = source
@@ -310,7 +451,7 @@ final class PlayerModel: ObservableObject {
                 subtitle = "embedded:" + track.id
             }
             loading = false
-            opened = Date()
+            opened = Date(); movedAt = Date()
             calm = Date().addingTimeInterval(4)
             lastReport = Date()
             if wantPlaying { activeEngine.play(speed: speed) }
@@ -442,7 +583,7 @@ final class PlayerModel: ObservableObject {
                     problem = store.tr("30nama no longer returned this episode. Choose an episode again.", "این قسمت دیگر در پاسخ موجود نیست. قسمت دیگری انتخاب کنید.")
                     return
                 }
-                episodes = fresh.episodes; index = freshIndex; partial = fresh.partial; fetched = fresh.fetched
+                episodes = fresh.named(like: episodes).episodes; index = freshIndex; partial = fresh.partial; fetched = fresh.fetched
                 verified.removeAll()
                 let inspected = await compatibleSources(episode.sources)
                 guard generation == current, !Task.isCancelled, !closed else { return }
@@ -521,7 +662,7 @@ final class PlayerModel: ObservableObject {
         guard !loading else { return }
         let value = max(0, duration > 0 ? min(duration, value) : value)
         if ended { start(index, position: value); return }
-        elapsed = value
+        elapsed = value; movedAt = Date()
         if goal != nil { release() }
         calm = Date().addingTimeInterval(4); goalNext = Self.shortest
         Task { await engine.seek(value); report(final: true) }
@@ -547,6 +688,14 @@ final class PlayerModel: ObservableObject {
     }
     private func tick() {
         guard !closed, !loading, problem == nil else { return }
+        if !ended, atEnd {
+            ended = true
+            report(final: true, done: true)
+            if UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true, index + 1 < episodes.count { start(index + 1) }
+            else { paused = true; wantPlaying = false; engine.pause(); keepAwake(false) }
+            return
+        }
+        if ended { return }
         if engine.failure {
             pendingPosition = elapsed
             if let selected {
@@ -566,7 +715,8 @@ final class PlayerModel: ObservableObject {
         }
         // Publish only real changes. Redrawing the whole player four times a second made it stutter.
         let time = engine.time, length = engine.duration, height = engine.actualHeight, stalled = !paused && goal == nil && engine.buffering
-        if abs(elapsed - time) >= 0.05 { elapsed = time }
+        if abs(elapsed - time) >= 0.05 { elapsed = time; movedAt = Date() }
+        followWindow()
         if duration != length { duration = length }
         if actualHeight != height { actualHeight = height }
         if waiting != (stalled || goal != nil) { waiting = stalled || goal != nil }
@@ -585,12 +735,20 @@ final class PlayerModel: ObservableObject {
         if UserDefaults.standard.bool(forKey: "auto-skip"), engine.playing,
            let skip, skippedSegments.insert(skip.1).inserted { seek(skip.1) }
         if Date().timeIntervalSince(lastReport) >= 10 && !paused { report(final: false) }
-        if (engine.ended || (duration > 0 && elapsed >= duration - 0.5)) && !ended {
-            ended = true
-            report(final: true)
-            if UserDefaults.standard.object(forKey: "autoplay") as? Bool ?? true, index + 1 < episodes.count { start(index + 1) }
-            else { paused = true; wantPlaying = false; keepAwake(false) }
-        }
+        readyStandIn()
+        countNext()
+    }
+    /// The end, also when the file or stream stops a few seconds before the length it gave, or breaks off there.
+    private var atEnd: Bool {
+        if engine.ended { return true }
+        guard duration > 0, elapsed >= duration - 5 else { return false }
+        return elapsed >= duration - 0.5 || engine.failure || (wantPlaying && goal == nil && Date().timeIntervalSince(movedAt) > 2.5)
+    }
+    /// The small window has its own Pause, and closing it pauses too. The buttons here have to show that.
+    private func followWindow() {
+        guard engineKind == .native, engine.playing != wantPlaying else { apart = 0; return }
+        apart += 1
+        if apart >= 3 { apart = 0; wantPlaying = engine.playing; paused = !wantPlaying; report(final: true) }
     }
     private func keepAwake(_ value: Bool) {
         if UIApplication.shared.isIdleTimerDisabled != value { UIApplication.shared.isIdleTimerDisabled = value }
@@ -599,12 +757,12 @@ final class PlayerModel: ObservableObject {
         if audioTracks.map(\.id) != engine.audio.map(\.id) { audioTracks = engine.audio; activeAudio = engine.selectedAudio }
         if embeddedTracks.map(\.id) != engine.subtitles.map(\.id) { embeddedTracks = engine.subtitles }
     }
-    func report(final: Bool) {
+    func report(final: Bool, done: Bool = false) {
         guard !loading, engine.duration > 0 else { return }
         lastReport = Date()
         // A series counts as watched after its last episode; a download or a partial list cannot tell which one that is.
         let last = !post.isSeries || (!offline && !partial && index == episodes.count - 1)
-        store.report(post: post, episode: episode, time: engine.time, duration: engine.duration, final: final, offline: offline, last: last)
+        store.report(post: post, episode: episode, time: done ? engine.duration : engine.time, duration: engine.duration, final: final, offline: offline, last: last)
     }
     func close() {
         guard !closed else { return }
@@ -613,12 +771,13 @@ final class PlayerModel: ObservableObject {
         // Left during the credits of the last episode: the series is done.
         if post.isSeries, !loading, !offline, !partial, index == episodes.count - 1, engine.duration > 0, engine.time / engine.duration >= 0.9, !store.isWatched(post.id) { store.setWatched(post, true) }
         generation = UUID()
-        loadTask?.cancel(); subtitleTask?.cancel(); ticker?.cancel(); checkTask?.cancel(); choicesTask?.cancel()
+        standTask?.cancel(); loadTask?.cancel(); subtitleTask?.cancel(); ticker?.cancel(); checkTask?.cancel(); choicesTask?.cancel()
         observers.forEach { $0.cancel() }
         keepAwake(false)
-        let active = engine
+        small = false
+        let active = engine, other: (any MediaEngine)? = behind != nil ? vlcEngine : engineKind == .vlc ? nativeEngine : nil
         // Let the presentation dismiss even if the decoder is still opening a network file.
-        Task { @MainActor in await Task.yield(); active.stop() }
+        Task { @MainActor in await Task.yield(); active.stop(); other?.stop() }
     }
 }
 

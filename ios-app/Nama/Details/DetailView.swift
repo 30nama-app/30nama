@@ -23,6 +23,8 @@ struct DetailView: View {
     @State private var forgetting = false
     @State private var refresh = UUID()
     @State private var autoStarted = false
+    /// The episodes before the one where the viewer is are shown too.
+    @State private var earlier = false
     @State private var stills: [Int: EpisodeStill] = [:]
     @State private var similar: [Post] = []
     /// What the eye button just did, shown for a moment.
@@ -31,10 +33,14 @@ struct DetailView: View {
     var episodes: [Episode] { catalogue?.episodes ?? [] }
     var seasons: [String] { Array(Set(episodes.map(\.season))).sorted { $0.localizedStandardCompare($1) == .orderedAscending } }
     var resume: ProgressRecord? { store.resume(post.id) }
-    var resumeIndex: Int {
-        if let resume { return episodes.firstIndex { $0.matches(resume) } ?? 0 }
-        guard let done = store.readyForNext(post.id), let index = episodes.firstIndex(where: { $0.matches(done) }) else { return 0 }
-        return min(index + 1, episodes.count - 1)
+    var resumeIndex: Int { store.goesOn(post, episodes)?.index ?? 0 }
+    /// What Play does, and for a series with which episode.
+    private var playWords: (verb: String, episode: String) {
+        let resuming = store.tr("Resume", "ادامه"), play = store.tr("Play", "پخش")
+        func apart(_ label: String) -> String { "\u{2066}" + label + "\u{2069}" } // stays in this order in Persian too
+        guard !episodes.isEmpty else { return resume.map { (resuming, post.isSeries && !$0.episode.isEmpty ? apart(Episode.label($0.season, $0.episode)) : "") } ?? (play, "") }
+        guard let next = store.goesOn(post, episodes) else { return (play, "") }
+        return (next.time > 0 ? resuming : play, post.isSeries && !episodes[next.index].number.isEmpty ? apart(episodes[next.index].episodeLabel) : "")
     }
 
     private var scope: String { store.session?.scope ?? "guest" }
@@ -48,7 +54,8 @@ struct DetailView: View {
         let records = saved
         if !post.isSeries { return records.first }
         if let resume, let match = records.first(where: { $0.localEpisode()?.matches(resume) == true }) { return match }
-        return fetching ? nil : records.first
+        guard !fetching else { return nil }
+        return store.goesOn(post, records.compactMap { $0.localEpisode() }).flatMap { records.indices.contains($0.index) ? records[$0.index] : nil } ?? records.first
     }
 
     var body: some View {
@@ -113,34 +120,32 @@ struct DetailView: View {
                         Text(post.cast.joined(separator: " · ")).foregroundStyle(.secondary)
                     }
                     if post.isSeries && !episodes.isEmpty {
-                        Text(store.tr("Episodes", "قسمت‌ها")).font(.title2.bold())
+                        let mark = store.marks(post), watched = Dictionary(grouping: episodes.filter { mark($0)?.watched == true }, by: \.season).mapValues(\.count)
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(store.tr("Episodes", "قسمت‌ها")).font(.title2.bold())
+                            Spacer()
+                            let count = watched.values.reduce(0, +)
+                            if count > 0 { Text(store.tr("\(count) of \(episodes.count) watched", "\(count) از \(episodes.count) دیده شده")).font(.footnote).foregroundStyle(.secondary) }
+                        }
                         if seasons.count > 1 {
                             Picker(store.tr("Season", "فصل"), selection: $season) {
-                                ForEach(seasons, id: \.self) { Text(store.tr("Season", "فصل") + " " + $0).tag($0) }
+                                ForEach(seasons, id: \.self) { season in
+                                    let all = episodes.count { $0.season == season }, seen = watched[season] ?? 0
+                                    Text(store.tr("Season", "فصل") + " " + season + (seen == 0 ? "" : seen == all ? "  ✓" : "  ·  \u{2066}\(seen)/\(all)\u{2069}")).tag(season)
+                                }
                             }.pickerStyle(.menu)
                         }
-                        ForEach(Array(episodes.enumerated()), id: \.offset) { index, episode in
-                            if episode.season == season {
-                                Button { Task { await play(index: index) } } label: {
-                                    HStack {
-                                        EpisodeLabel(episode: episode, still: stills[index], progress: resume.flatMap { episode.matches($0) ? $0.fraction : nil })
-                                        Spacer()
-                                        if savedRecord(episode) != nil {
-                                            Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
-                                                .accessibilityLabel(store.tr("Downloaded", "دانلود شده"))
-                                        }
-                                        Image(systemName: "chevron.forward")
-                                    }.frame(minHeight: 52).padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
-                                }.buttonStyle(.plain)
-                                    .contextMenu {
-                                        PlayOnTV(post: post, episode: episode)
-                                        if let record = savedRecord(episode) {
-                                            Button(role: .destructive) { removing = [record] } label: {
-                                                Label(store.tr("Delete Download", "حذف دانلود"), systemImage: "trash")
-                                            }
-                                        }
-                                    }
-                            }
+                        // Opens where the viewer is: the ones before it wait behind one row.
+                        let list = episodes.indices.filter { episodes[$0].season == season }, goes = store.goesOn(post, episodes)
+                        let at = goes.flatMap { list.firstIndex(of: $0.index) } ?? 0, hidden = earlier || at < 3 ? 0 : at - 1
+                        if hidden > 0 {
+                            Button { withAnimation { earlier = true } } label: {
+                                Label(store.tr("Episodes \(episodes[list[0]].number)–\(episodes[list[hidden - 1]].number)", "قسمت‌های \(episodes[list[0]].number) تا \(episodes[list[hidden - 1]].number)"), systemImage: "chevron.up")
+                                    .font(.subheadline.weight(.medium)).foregroundStyle(.secondary).frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                        }
+                        ForEach(list.dropFirst(hidden), id: \.self) { index in
+                            episodeRow(index, mark(episodes[index]), here: goes?.index == index ? (goes?.time ?? 0) > 0 ? store.tr("You are here", "اینجا هستید") : store.tr("Up next", "بعدی") : nil)
                         }
                     }
                 }.padding(.horizontal, 16)
@@ -148,7 +153,13 @@ struct DetailView: View {
             }.padding(.bottom, 24)
         }
         .navigationBarTitleDisplayMode(.inline)
-        .task(id: "\(post.id)-\(detail == nil)-\(episodes.count)") { if detail != nil { stills = await EpisodeStills.load(post, episodes) } }
+        .task(id: "\(post.id)-\(detail == nil)-\(episodes.count)") {
+            guard detail != nil else { return }
+            let found = await EpisodeStills.load(post, episodes)
+            guard !Task.isCancelled else { return } // another list of episodes came meanwhile
+            stills = found
+            if let catalogue { self.catalogue = catalogue.named(like: EpisodeStills.named(episodes, stills)) } // for the player and the lists of episodes
+        }
         .task(id: "\(post.id)-\(detail == nil)-\(store.language)") {
             guard detail != nil, similar.isEmpty else { return }
             let posts = await Discover.shared.moreLike(post, store)
@@ -173,8 +184,13 @@ struct DetailView: View {
         .confirmationDialog(store.tr("Remove from Continue Watching?", "از ادامه تماشا حذف شود؟"), isPresented: $forgetting, titleVisibility: .visible) {
             Button(store.tr("Remove", "حذف"), role: .destructive) { Task { try? await store.dismiss(post) } }
         } message: {
-            Text(store.tr("As if you never played it: your place is forgotten, and it leaves History and the AI picks. Your rating stays.",
-                          "انگار هرگز پخش نشده: جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما می‌ماند."))
+            Text(store.tr("Your place is forgotten, and it leaves History and the AI picks. Your rating stays, and so do the marks on episodes.",
+                          "جای شما فراموش می‌شود و از تاریخچه و پیشنهادهای هوش مصنوعی هم می‌رود. نظر شما و علامت قسمت‌ها می‌ماند."))
+        }
+        .onChange(of: season) { earlier = false }
+        .onChange(of: playback == nil) { _, closed in
+            // Back from the player: the list goes to where it stopped, perhaps in the next season.
+            if closed, episodes.indices.contains(resumeIndex) { earlier = false; season = episodes[resumeIndex].season }
         }
         .fullScreenCover(item: $playback) { request in PlayerView(request: request, store: store) { playback = nil }.environmentObject(store) }
     }
@@ -193,15 +209,26 @@ struct DetailView: View {
             }.buttonStyle(.plain)
         }
     }
-    /// One compact row: Play, then round icon buttons. On a narrow phone Play shows only its icon.
+    /// One compact row: Play, then round icon buttons. On a narrow phone the episode goes under the word, or Play shows only its icon.
     private var actions: some View {
-        ViewThatFits(in: .horizontal) { actionRow(wide: true); actionRow(wide: false) }
+        ViewThatFits(in: .horizontal) { actionRow(.line); actionRow(.stacked); actionRow(.icon) }
     }
-    private func actionRow(wide: Bool) -> some View {
-        HStack(spacing: 7) {
+    private enum PlayStyle { case line, stacked, icon }
+    private func actionRow(_ style: PlayStyle) -> some View {
+        let words = playWords, whole = words.verb + (words.episode.isEmpty ? "" : " " + words.episode)
+        return HStack(spacing: 7) {
             Button { Task { await play() } } label: {
-                HStack(spacing: 6) { Image(systemName: "play.fill"); if wide { Text(resume != nil ? store.tr("Resume", "ادامه") : store.tr("Play", "پخش")) } }
-                    .accessibilityElement(children: .ignore).accessibilityLabel(resume != nil ? store.tr("Resume", "ادامه") : store.tr("Play", "پخش"))
+                HStack(spacing: 6) {
+                    Image(systemName: "play.fill")
+                    if style == .line { Text(whole) }
+                    else if style == .stacked {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(words.verb).font(.footnote.weight(.semibold))
+                            if !words.episode.isEmpty { Text(words.episode).font(.caption2.weight(.medium)).opacity(0.85) }
+                        }
+                    }
+                }
+                    .accessibilityElement(children: .ignore).accessibilityLabel(whole)
                     .font(.subheadline.weight(.semibold)).lineLimit(1).padding(.horizontal, 16).frame(height: 36)
                     .foregroundStyle(.white).background(Theme.red, in: Capsule())
             }.buttonStyle(.plain).fixedSize()
@@ -261,6 +288,33 @@ struct DetailView: View {
             await play()
         }
     }
+    private func episodeRow(_ index: Int, _ mark: EpisodeMark?, here: String?) -> some View {
+        let episode = episodes[index]
+        return Button { Task { await play(index: index) } } label: {
+            HStack {
+                EpisodeLabel(episode: episode, still: stills[index], mark: mark, here: here)
+                Spacer()
+                if savedRecord(episode) != nil {
+                    Image(systemName: "arrow.down.circle.fill").foregroundStyle(.green)
+                        .accessibilityLabel(store.tr("Downloaded", "دانلود شده"))
+                }
+                Image(systemName: "chevron.forward")
+            }.frame(minHeight: 52).padding(12).background(Theme.card, in: RoundedRectangle(cornerRadius: 10))
+                .overlay { if here != nil { RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.red.opacity(0.7), lineWidth: 1.5) } }
+        }.buttonStyle(.plain)
+            .contextMenu {
+                PlayOnTV(post: post, episode: episode)
+                let done = mark?.watched == true
+                Button { store.setWatched(post, episode, !done) } label: {
+                    Label(done ? store.tr("Mark as Not Watched", "این قسمت را ندیده‌ام") : store.tr("Mark as Watched", "این قسمت را دیده‌ام"), systemImage: done ? "eye.slash" : "eye")
+                }
+                if let record = savedRecord(episode) {
+                    Button(role: .destructive) { removing = [record] } label: {
+                        Label(store.tr("Delete Download", "حذف دانلود"), systemImage: "trash")
+                    }
+                }
+            }
+    }
     private func play(index: Int? = nil, source: MediaSource? = nil) async {
         // A saved copy starts at once, without asking 30nama for stream links.
         if let record = instantDownload, index == nil {
@@ -272,7 +326,7 @@ struct DetailView: View {
         if let catalogue, episodes.indices.contains(wanted),
            (source == nil && savedRecord(episodes[wanted]) != nil) || (catalogue.fresh && !catalogue.partial) {
             playbackError = nil
-            let position = resume.flatMap { episodes[wanted].matches($0) ? $0.time : nil } ?? 0
+            let position = store.place(post, episodes[wanted])
             playback = PlaybackRequest(post: post, catalogue: catalogue, index: wanted, position: position, source: source)
             return
         }
@@ -281,12 +335,12 @@ struct DetailView: View {
         fetching = true; playbackError = nil
         defer { fetching = false }
         do {
-            let result = try await store.playback(post)
+            let result = try await store.playback(post).named(like: episodes)
             catalogue = result
             guard !result.episodes.isEmpty else { throw ProviderError.unavailable }
             let chosen = oldEpisode.flatMap { old in result.episodes.firstIndex { $0.sameEpisode(as: old) } } ??
-                resume.flatMap { value in result.episodes.firstIndex { $0.matches(value) } } ?? 0
-            let position = resume.flatMap { result.episodes[chosen].matches($0) ? $0.time : nil } ?? 0
+                store.goesOn(post, result.episodes)?.index ?? 0
+            let position = store.place(post, result.episodes[chosen])
             playback = PlaybackRequest(post: post, catalogue: result, index: chosen, position: position, source: source)
         } catch { playbackError = error.localizedDescription }
     }
